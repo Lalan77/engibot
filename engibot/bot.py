@@ -1,0 +1,276 @@
+
+import logging
+
+from telegram import (
+    BotCommand,
+    BotCommandScopeChat,
+    MenuButtonCommands,
+    Update,
+)
+
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from engibot import __version__
+
+from engibot.config import (
+    TELEGRAM_BOT_TOKEN,
+    TELEGRAM_ALLOWED_USER_IDS,
+    SEARCH_INTERVAL_HOURS,
+    MINIMUM_SCORE,
+)
+
+
+logger = logging.getLogger(__name__)
+
+
+# ==================================================
+# CONTROL DE ACCESO
+# ==================================================
+
+def is_authorized(update: Update) -> bool:
+    """Comprueba si el usuario tiene acceso."""
+
+    user = update.effective_user
+    chat = update.effective_chat
+
+    if user is None or chat is None:
+        return False
+
+    return (
+        chat.type == "private"
+        and user.id in TELEGRAM_ALLOWED_USER_IDS
+    )
+
+
+async def check_access(update: Update) -> bool:
+    """Comprueba el acceso del usuario y registra su actividad."""
+
+    user = update.effective_user
+    message = update.effective_message
+    chat = update.effective_chat
+
+    if is_authorized(update):
+
+        command = (
+            message.text.split()[0]
+            if message and message.text
+            else "Sin comando"
+        )
+
+        logger.info(
+            "Comando %s ejecutado por %s",
+            command,
+            user.id
+        )
+
+        return True
+
+    if user:
+        logger.warning(
+            "Intento de acceso no autorizado. User ID: %s",
+            user.id
+        )
+
+    if message and chat and chat.type == "private":
+        await message.reply_text(
+            "No tienes autorización para utilizar EngiBot."
+        )
+
+    return False
+
+
+# ==================================================
+# COMANDO /start
+# ==================================================
+
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Mensaje de bienvenida."""
+
+    if not await check_access(update):
+        return
+
+    user = update.effective_user
+
+    await update.effective_message.reply_text(
+        f"👋 ¡Bienvenido a EngiBot, {user.first_name}!\n\n"
+        "🤖 Engineering Opportunity Bot\n\n"
+        "Soy un robot software autónomo diseñado para "
+        "buscar, clasificar y realizar un seguimiento "
+        "de oportunidades de empleo y prácticas "
+        "en ingeniería.\n\n"
+        "Utiliza /help para consultar los comandos "
+        "disponibles."
+    )
+
+
+# ==================================================
+# COMANDO /help
+# ==================================================
+
+async def help_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra los comandos disponibles."""
+
+    if not await check_access(update):
+        return
+
+    await update.effective_message.reply_text(
+        "📋 COMANDOS DE ENGIBOT\n\n"
+        "/start - Iniciar EngiBot\n"
+        "/help - Mostrar los comandos disponibles\n"
+        "/estado - Consultar el estado del robot\n\n"
+        "Actualmente EngiBot está en desarrollo."
+    )
+
+
+# ==================================================
+# COMANDO /estado
+# ==================================================
+
+async def status(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra el estado actual de EngiBot."""
+
+    if not await check_access(update):
+        return
+
+    await update.effective_message.reply_text(
+        "📊 ESTADO DE ENGIBOT\n\n"
+        f"Versión: {__version__}\n"
+        "Telegram: Conectado ✅\n"
+        "Fuentes de empleo: Pendientes\n"
+        "Base de datos: Pendiente\n"
+        "Búsqueda autónoma: No activa\n\n"
+        f"Intervalo previsto: {SEARCH_INTERVAL_HOURS} h\n"
+        f"Puntuación mínima: {MINIMUM_SCORE}/100"
+    )
+
+
+# ==================================================
+# COMANDOS DESCONOCIDOS
+# ==================================================
+
+async def unknown_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Gestiona los comandos desconocidos."""
+
+    if not await check_access(update):
+        return
+
+    await update.effective_message.reply_text(
+        "⚠️ Comando desconocido.\n\n"
+        "Utiliza /help para consultar los comandos "
+        "disponibles."
+    )
+
+
+# ==================================================
+# GESTIÓN DE ERRORES
+# ==================================================
+
+async def error_handler(
+    update: object,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Registra los errores sin mostrar credenciales."""
+
+    logger.error(
+        "Error durante la ejecución de Telegram: %s",
+        type(context.error).__name__
+    )
+
+
+# ==================================================
+# CONFIGURACIÓN INICIAL
+# ==================================================
+
+async def post_init(application: Application):
+    """Configura el menú de comandos de Telegram."""
+
+    commands = [
+        BotCommand("start", "Iniciar EngiBot"),
+        BotCommand("help", "Mostrar ayuda"),
+        BotCommand("estado", "Estado del robot"),
+    ]
+
+    await application.bot.set_my_commands(commands)
+
+    await application.bot.set_chat_menu_button(
+        menu_button = MenuButtonCommands()
+    )
+
+    for user_id in TELEGRAM_ALLOWED_USER_IDS:
+        scope = BotCommandScopeChat(chat_id = user_id)
+
+        await application.bot.set_my_commands(commands, scope = scope)
+        await application.bot.set_chat_menu_button(chat_id = user_id,
+                                                    menu_button = MenuButtonCommands())
+        registered_commands = (await application.bot.get_my_commands(scope = scope))
+
+        logger.info(
+            "Comandos registrados en Telegram: %s",
+            ", ".join(
+                f"/{command.command}"
+                for command in registered_commands
+            )
+        )
+
+    logger.info("Bot conectado correctamente.")
+
+
+# ==================================================
+# CREACIÓN DE LA APLICACIÓN
+# ==================================================
+
+def create_application() -> Application:
+    """Crea y configura la aplicación de Telegram."""
+
+    if not TELEGRAM_ALLOWED_USER_IDS:
+        raise ValueError(
+            "Debes configurar al menos un usuario autorizado."
+        )
+
+    application = (
+        Application.builder()
+        .token(TELEGRAM_BOT_TOKEN)
+        .post_init(post_init)
+        .build()
+    )
+
+    application.add_handler(
+        CommandHandler("start", start)
+    )
+
+    application.add_handler(
+        CommandHandler("help", help_command)
+    )
+
+    application.add_handler(
+        CommandHandler("estado", status)
+    )
+
+    application.add_handler(
+        MessageHandler(
+            filters.COMMAND,
+            unknown_command
+        )
+    )
+
+    application.add_error_handler(error_handler)
+
+    return application
