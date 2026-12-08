@@ -1,0 +1,19 @@
+{
+    "greenhouse": [
+        {
+            "name": "Canonical",
+            "board_token": "canonical",
+            "enabled": true
+        },
+        {
+            "name": "Geotab",
+            "board_token": "geotab",
+            "enabled": true
+        },
+        {
+            "name": "Atoms",
+            "board_token": "atoms",
+            "enabled": true
+        }
+    ]
+}
