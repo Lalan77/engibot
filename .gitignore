@@ -1,0 +1,41 @@
+# Entornos virtuales
+.venv/
+venv/
+
+# Credenciales privadas
+.env
+.env.*
+
+# Plantilla de configuración pública
+!.env.example
+
+# Archivos generados por Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+
+# Bases de datos
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Registros de ejecución
+logs/
+*.log
+
+# Archivos de pruebas
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Archivos de editores
+.vscode/
+.idea/
+
+# Archivos temporales
+*.swp
+*~
