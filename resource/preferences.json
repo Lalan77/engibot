@@ -1,0 +1,19 @@
+{
+    "country": "Spain",
+    "country_code": "ES",
+    "locations": [
+        "Madrid"
+    ],
+    "allow_remote": true,
+    "allow_hybrid": true,
+    "allow_on_site": true,
+    "preferred_job_types": [
+        "internship",
+        "junior"
+    ],
+    "languages": [
+        "es",
+        "en"
+    ],
+    "max_results_per_source": 20
+}

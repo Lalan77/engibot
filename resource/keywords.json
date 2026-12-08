@@ -1,0 +1,63 @@
+{
+    "search_queries": [
+        "embedded systems",
+        "sistemas embebidos",
+        "sistemas empotrados",
+        "FPGA",
+        "firmware",
+        "robotics",
+        "robótica",
+        "IoT",
+        "hardware engineer"
+    ],
+    "preferred_areas": [
+        "embedded systems",
+        "sistemas embebidos",
+        "sistemas empotrados",
+        "FPGA",
+        "firmware",
+        "robotics",
+        "robótica",
+        "IoT",
+        "hardware",
+        "microcontrollers",
+        "microcontroladores",
+        "electronics",
+        "electrónica",
+        "automatización",
+        "automation"
+    ],
+    "preferred_technologies": [
+        "C",
+        "C++",
+        "Python",
+        "Ada",
+        "VHDL",
+        "Verilog",
+        "SystemVerilog",
+        "ESP32",
+        "STM32",
+        "ARM",
+        "PIC",
+        "ROS 2",
+        "FreeRTOS",
+        "Linux",
+        "Git",
+        "CAN",
+        "I2C",
+        "SPI",
+        "UART",
+        "MQTT"
+    ],
+    "preferred_keywords": [
+        "internship",
+        "prácticas",
+        "becario",
+        "beca",
+        "junior",
+        "graduate",
+        "trainee",
+        "entry level"
+    ],
+    "excluded_keywords": []
+}
