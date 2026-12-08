@@ -15,5 +15,31 @@
             "board_token": "atoms",
             "enabled": true
         }
+    ],
+    "lever": [
+        {
+            "name": "ANYbotics",
+            "site": "anybotics",
+            "region": "global",
+            "enabled": true
+        },
+        {
+            "name": "TSMG",
+            "site": "tsmg",
+            "region": "global",
+            "enabled": true
+        },
+        {
+            "name": "Field AI",
+            "site": "field-ai",
+            "region": "global",
+            "enabled": true
+        },
+        {
+            "name": "E-Space",
+            "site": "espace",
+            "region": "global",
+            "enabled": true
+        }
     ]
 }
