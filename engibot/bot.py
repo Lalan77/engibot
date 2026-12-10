@@ -23,7 +23,10 @@ from engibot.config import (
     TELEGRAM_ALLOWED_USER_IDS,
     SEARCH_INTERVAL_HOURS,
     MINIMUM_SCORE,
+    DATABASE_FILE,
 )
+
+from engibot.database import Database
 
 
 logger = logging.getLogger(__name__)
@@ -129,7 +132,8 @@ async def help_command(
         "📋 COMANDOS DE ENGIBOT\n\n"
         "/start - Iniciar EngiBot\n"
         "/help - Mostrar los comandos disponibles\n"
-        "/estado - Consultar el estado del robot\n\n"
+        "/estado - Consultar el estado del robot\n"
+        "/guardadas - Ver ofertas guardadas\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -147,16 +151,50 @@ async def status(
     if not await check_access(update):
         return
 
+    stats = context.application.bot_data["db"].stats()
+
+    sources = ", ".join(
+        f"{name}: {count}"
+        for name, count in stats["offers_by_source"].items()
+    ) or "ninguna"
+
     await update.effective_message.reply_text(
         "📊 ESTADO DE ENGIBOT\n\n"
         f"Versión: {__version__}\n"
         "Telegram: Conectado ✅\n"
+        "Base de datos: Conectada ✅\n"
         "Fuentes de empleo: Pendientes\n"
-        "Base de datos: Pendiente\n"
         "Búsqueda autónoma: No activa\n\n"
+        f"Ofertas almacenadas: {stats['offers']} ({sources})\n"
+        f"Búsquedas realizadas: {stats['runs']} "
+        f"(errores: {stats['errors']})\n\n"
         f"Intervalo previsto: {SEARCH_INTERVAL_HOURS} h\n"
         f"Puntuación mínima: {MINIMUM_SCORE}/100"
     )
+
+async def saved_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Lista las ofertas guardadas por el usuario."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    offers = db.list_by_state(update.effective_user.id, "saved")
+
+    if not offers:
+        await update.effective_message.reply_text(
+            "No tienes ofertas guardadas."
+        )
+        return
+
+    text = "⭐ OFERTAS GUARDADAS\n\n" + "\n\n".join(
+        offer.summary() for offer in offers
+    )
+
+    await update.effective_message.reply_text(text[:4000])
 
 
 # ==================================================
@@ -206,6 +244,7 @@ async def post_init(application: Application):
         BotCommand("start", "Iniciar EngiBot"),
         BotCommand("help", "Mostrar ayuda"),
         BotCommand("estado", "Estado del robot"),
+        BotCommand("guardadas", "Ofertas guardadas"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -232,6 +271,12 @@ async def post_init(application: Application):
 
     logger.info("Bot conectado correctamente.")
 
+async def post_shutdown(application: Application):
+    """Cierra la base de datos al detener el bot."""
+
+    application.bot_data["db"].close()
+    logger.info("Base de datos cerrada.")
+
 
 # ==================================================
 # CREACIÓN DE LA APLICACIÓN
@@ -249,8 +294,11 @@ def create_application() -> Application:
         Application.builder()
         .token(TELEGRAM_BOT_TOKEN)
         .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
+
+    application.bot_data["db"] = Database(DATABASE_FILE)
 
     application.add_handler(
         CommandHandler("start", start)
@@ -262,6 +310,10 @@ def create_application() -> Application:
 
     application.add_handler(
         CommandHandler("estado", status)
+    )
+
+    application.add_handler(
+        CommandHandler("guardadas", saved_command)
     )
 
     application.add_handler(

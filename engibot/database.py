@@ -1,0 +1,395 @@
+import json
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+
+from engibot.models import JobOffer, JobType, WorkMode
+
+
+# ==================================================
+# ESTADOS DE FEEDBACK
+# ==================================================
+
+FEEDBACK_STATES = ("saved", "discarded", "applied")
+
+
+# ==================================================
+# ESQUEMA
+# ==================================================
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS offers (
+    unique_id     TEXT PRIMARY KEY,
+    source        TEXT NOT NULL,
+    source_id     TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    company       TEXT NOT NULL DEFAULT '',
+    url           TEXT NOT NULL,
+    location      TEXT NOT NULL DEFAULT '',
+    description   TEXT NOT NULL DEFAULT '',
+    job_type      TEXT NOT NULL DEFAULT 'unknown',
+    work_mode     TEXT NOT NULL DEFAULT 'unknown',
+    salary_min    REAL,
+    salary_max    REAL,
+    currency      TEXT,
+    salary_period TEXT,
+    published_at  TEXT,
+    discovered_at TEXT NOT NULL,
+    technologies  TEXT NOT NULL DEFAULT '[]',
+    score         REAL,
+    notified      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_offers_score
+    ON offers (score);
+
+CREATE TABLE IF NOT EXISTS feedback (
+    user_id    INTEGER NOT NULL,
+    offer_id   TEXT NOT NULL,
+    state      TEXT NOT NULL
+               CHECK (state IN ('saved', 'discarded', 'applied')),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, offer_id),
+    FOREIGN KEY (offer_id) REFERENCES offers (unique_id)
+        ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS search_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    source      TEXT NOT NULL,
+    query       TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    found       INTEGER NOT NULL DEFAULT 0,
+    new         INTEGER NOT NULL DEFAULT 0,
+    error       TEXT
+);
+"""
+
+
+def _now() -> str:
+    """Devuelve la fecha actual en ISO 8601 (UTC)."""
+
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _dt_to_text(value: datetime | None) -> str | None:
+    """Convierte una fecha a texto ISO."""
+
+    return value.isoformat() if value else None
+
+
+def _text_to_dt(value: str | None) -> datetime | None:
+    """Convierte texto ISO a fecha."""
+
+    return datetime.fromisoformat(value) if value else None
+
+
+# ==================================================
+# BASE DE DATOS
+# ==================================================
+
+class Database:
+    """Acceso a la base de datos SQLite de EngiBot."""
+
+    def __init__(self, path: Path | str):
+        """Abre (o crea) la base de datos.
+
+        Usa ':memory:' para tests.
+        """
+
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+
+        self._conn = sqlite3.connect(str(path))
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+
+        self._conn.executescript(SCHEMA)
+        self._conn.commit()
+
+
+    def close(self):
+        """Cierra la conexión."""
+
+        self._conn.close()
+
+
+    def __enter__(self):
+        return self
+
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+
+    # ----------------------------------------------
+    # OFERTAS
+    # ----------------------------------------------
+
+    def save_offer(self, offer: JobOffer) -> bool:
+        """Guarda una oferta. Devuelve True si es nueva."""
+
+        cursor = self._conn.execute(
+            """
+            INSERT OR IGNORE INTO offers (
+                unique_id, source, source_id, title, company, url,
+                location, description, job_type, work_mode,
+                salary_min, salary_max, currency, salary_period,
+                published_at, discovered_at, technologies, score
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                offer.unique_id, offer.source, offer.source_id,
+                offer.title, offer.company, offer.url,
+                offer.location, offer.description,
+                offer.job_type.value, offer.work_mode.value,
+                offer.salary_min, offer.salary_max,
+                offer.currency, offer.salary_period,
+                _dt_to_text(offer.published_at),
+                _dt_to_text(offer.discovered_at),
+                json.dumps(offer.technologies),
+                offer.score,
+            ),
+        )
+        self._conn.commit()
+
+        return cursor.rowcount == 1
+
+
+    def save_offers(self, offers: list[JobOffer]) -> list[JobOffer]:
+        """Guarda varias ofertas y devuelve solo las nuevas."""
+
+        return [offer for offer in offers if self.save_offer(offer)]
+
+
+    def get_offer(self, unique_id: str) -> JobOffer | None:
+        """Obtiene una oferta por su identificador."""
+
+        row = self._conn.execute(
+            "SELECT * FROM offers WHERE unique_id = ?",
+            (unique_id,),
+        ).fetchone()
+
+        return self._row_to_offer(row) if row else None
+
+
+    def list_offers(
+        self,
+        min_score: float | None = None,
+        only_unnotified: bool = False,
+        user_id: int | None = None,
+        limit: int = 20,
+    ) -> list[JobOffer]:
+        """Lista ofertas ordenadas por puntuación descendente.
+
+        Si se indica user_id, excluye las descartadas por ese usuario.
+        """
+
+        conditions = []
+        params: list = []
+
+        if min_score is not None:
+            conditions.append("o.score >= ?")
+            params.append(min_score)
+
+        if only_unnotified:
+            conditions.append("o.notified = 0")
+
+        if user_id is not None:
+            conditions.append(
+                "NOT EXISTS (SELECT 1 FROM feedback f "
+                "WHERE f.offer_id = o.unique_id "
+                "AND f.user_id = ? AND f.state = 'discarded')"
+            )
+            params.append(user_id)
+
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        rows = self._conn.execute(
+            f"SELECT o.* FROM offers o {where} "
+            "ORDER BY o.score IS NULL, o.score DESC, o.discovered_at DESC "
+            "LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+
+        return [self._row_to_offer(row) for row in rows]
+
+
+    def update_score(self, unique_id: str, score: float):
+        """Actualiza la puntuación de una oferta."""
+
+        if not 0 <= score <= 100:
+            raise ValueError(
+                "La puntuación debe estar entre 0 y 100."
+            )
+
+        self._conn.execute(
+            "UPDATE offers SET score = ? WHERE unique_id = ?",
+            (score, unique_id),
+        )
+        self._conn.commit()
+
+
+    def mark_notified(self, unique_id: str):
+        """Marca una oferta como notificada."""
+
+        self._conn.execute(
+            "UPDATE offers SET notified = 1 WHERE unique_id = ?",
+            (unique_id,),
+        )
+        self._conn.commit()
+
+
+    def count_offers(self) -> int:
+        """Devuelve el número total de ofertas."""
+
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM offers"
+        ).fetchone()[0]
+
+
+    # ----------------------------------------------
+    # FEEDBACK
+    # ----------------------------------------------
+
+    def set_feedback(self, user_id: int, offer_id: str, state: str):
+        """Registra o actualiza el estado de una oferta para un usuario."""
+
+        if state not in FEEDBACK_STATES:
+            raise ValueError(
+                f"Estado no válido: {state}. "
+                f"Válidos: {', '.join(FEEDBACK_STATES)}."
+            )
+
+        self._conn.execute(
+            """
+            INSERT INTO feedback (user_id, offer_id, state, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (user_id, offer_id)
+            DO UPDATE SET state = excluded.state,
+                          updated_at = excluded.updated_at
+            """,
+            (user_id, offer_id, state, _now()),
+        )
+        self._conn.commit()
+
+
+    def get_feedback(self, user_id: int, offer_id: str) -> str | None:
+        """Devuelve el estado de una oferta para un usuario."""
+
+        row = self._conn.execute(
+            "SELECT state FROM feedback "
+            "WHERE user_id = ? AND offer_id = ?",
+            (user_id, offer_id),
+        ).fetchone()
+
+        return row["state"] if row else None
+
+
+    def list_by_state(
+        self, user_id: int, state: str, limit: int = 20
+    ) -> list[JobOffer]:
+        """Lista las ofertas de un usuario en un estado dado."""
+
+        rows = self._conn.execute(
+            "SELECT o.* FROM offers o "
+            "JOIN feedback f ON f.offer_id = o.unique_id "
+            "WHERE f.user_id = ? AND f.state = ? "
+            "ORDER BY f.updated_at DESC LIMIT ?",
+            (user_id, state, limit),
+        ).fetchall()
+
+        return [self._row_to_offer(row) for row in rows]
+
+
+    # ----------------------------------------------
+    # REGISTRO DE BÚSQUEDAS
+    # ----------------------------------------------
+
+    def start_run(self, source: str, query: str) -> int:
+        """Registra el inicio de una búsqueda y devuelve su id."""
+
+        cursor = self._conn.execute(
+            "INSERT INTO search_runs (source, query, started_at) "
+            "VALUES (?, ?, ?)",
+            (source, query, _now()),
+        )
+        self._conn.commit()
+
+        return cursor.lastrowid
+
+
+    def finish_run(
+        self,
+        run_id: int,
+        found: int,
+        new: int,
+        error: str | None = None,
+    ):
+        """Registra el final de una búsqueda."""
+
+        self._conn.execute(
+            "UPDATE search_runs "
+            "SET finished_at = ?, found = ?, new = ?, error = ? "
+            "WHERE id = ?",
+            (_now(), found, new, error, run_id),
+        )
+        self._conn.commit()
+
+
+    def stats(self) -> dict:
+        """Devuelve estadísticas globales sencillas."""
+
+        offers_by_source = {
+            row["source"]: row["n"]
+            for row in self._conn.execute(
+                "SELECT source, COUNT(*) AS n FROM offers GROUP BY source"
+            )
+        }
+
+        runs = self._conn.execute(
+            "SELECT COUNT(*) AS runs, "
+            "COALESCE(SUM(found), 0) AS found, "
+            "COALESCE(SUM(new), 0) AS new, "
+            "COALESCE(SUM(error IS NOT NULL), 0) AS errors "
+            "FROM search_runs"
+        ).fetchone()
+
+        return {
+            "offers": self.count_offers(),
+            "offers_by_source": offers_by_source,
+            "runs": runs["runs"],
+            "found": runs["found"],
+            "new": runs["new"],
+            "errors": runs["errors"],
+        }
+
+
+    # ----------------------------------------------
+    # CONVERSIÓN
+    # ----------------------------------------------
+
+    @staticmethod
+    def _row_to_offer(row: sqlite3.Row) -> JobOffer:
+        """Reconstruye un JobOffer desde una fila."""
+
+        return JobOffer(
+            source=row["source"],
+            source_id=row["source_id"],
+            title=row["title"],
+            company=row["company"],
+            url=row["url"],
+            location=row["location"],
+            description=row["description"],
+            job_type=JobType(row["job_type"]),
+            work_mode=WorkMode(row["work_mode"]),
+            salary_min=row["salary_min"],
+            salary_max=row["salary_max"],
+            currency=row["currency"],
+            salary_period=row["salary_period"],
+            published_at=_text_to_dt(row["published_at"]),
+            discovered_at=_text_to_dt(row["discovered_at"]),
+            technologies=json.loads(row["technologies"]),
+            score=row["score"],
+        )
