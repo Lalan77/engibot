@@ -37,12 +37,9 @@ from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
-from engibot.search import (
-    build_sources,
-    load_companies,
-    run_cycle,
-    select_for_user,
-)
+from engibot.search import build_sources, load_companies, run_cycle, select_for_user
+from engibot.cv import MAX_CV_BYTES, CVError, extract_text
+
 
 
 logger = logging.getLogger(__name__)
@@ -451,6 +448,58 @@ async def feedback_callback(
     await query.answer(FEEDBACK_MESSAGES[state])
     await query.edit_message_reply_markup(reply_markup=None)
 
+
+async def cv_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Recibe un currículum (PDF o DOCX) y extrae su texto."""
+
+    if not await check_access(update):
+        return
+
+    message = update.effective_message
+    document = message.document
+
+    if document.file_size and document.file_size > MAX_CV_BYTES:
+        await message.reply_text(
+            "⚠️ El archivo supera el límite de 5 MB."
+        )
+        return
+
+    await message.reply_text("📄 CV recibido. Analizándolo...")
+
+    try:
+        file = await document.get_file()
+        data = bytes(await file.download_as_bytearray())
+        text = await asyncio.to_thread(extract_text, data)
+
+    except CVError as error:
+        await message.reply_text(f"⚠️ {error}")
+        return
+
+    except TelegramError as error:
+        logger.warning(
+            "Error descargando el CV: %s", type(error).__name__
+        )
+        await message.reply_text(
+            "⚠️ No he podido descargar el archivo. Inténtalo de nuevo."
+        )
+        return
+
+    context.user_data["cv_text"] = text
+
+    logger.info(
+        "CV leído para el usuario %s: %d caracteres",
+        update.effective_user.id, len(text),
+    )
+
+    await message.reply_text(
+        "✅ CV leído correctamente.\n"
+        f"Palabras detectadas: {len(text.split())}\n\n"
+        "En la siguiente fase extraeré tu perfil profesional."
+    )
+
 # ==================================================
 # COMANDOS DESCONOCIDOS
 # ==================================================
@@ -594,6 +643,10 @@ def create_application() -> Application:
             feedback_callback,
             pattern=r"^fb:[sda]:[0-9a-f]{32}$",
         )
+    )
+
+    application.add_handler(
+        MessageHandler(filters.Document.ALL, cv_handler)
     )
 
     application.add_handler(

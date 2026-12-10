@@ -17,6 +17,7 @@ setup(
         'python-telegram-bot[job-queue]==22.8',
         'httpx>=0.27,<0.29',
         'python-dotenv>=1.0,<2.0',
+        'pypdf>=5,<7',
     ],
 
     extras_require={
