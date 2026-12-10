@@ -180,6 +180,17 @@ class Database:
         return self._row_to_offer(row) if row else None
 
 
+    def find_offer_id(self, prefix: str) -> str | None:
+        """Devuelve el unique_id que empieza por el prefijo, si es único."""
+
+        rows = self._conn.execute(
+            "SELECT unique_id FROM offers WHERE unique_id LIKE ? LIMIT 2",
+            (prefix + "%",),
+        ).fetchall()
+
+        return rows[0]["unique_id"] if len(rows) == 1 else None
+
+
     def list_offers(
         self,
         min_score: float | None = None,

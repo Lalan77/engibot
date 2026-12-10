@@ -1,15 +1,22 @@
 
 import logging
+import asyncio
 
 from telegram import (
     BotCommand,
     BotCommandScopeChat,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
     MenuButtonCommands,
     Update,
 )
 
+from telegram.error import TelegramError
+
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
     MessageHandler,
@@ -27,7 +34,15 @@ from engibot.config import (
 )
 
 from engibot.database import Database
-from engibot.preferences import load_preferences
+from engibot.models import JobOffer
+from engibot.preferences import load_keywords, load_preferences
+from engibot.scoring import score_offer
+from engibot.search import (
+    build_sources,
+    load_companies,
+    run_cycle,
+    select_for_user,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -135,7 +150,8 @@ async def help_command(
         "/help - Mostrar los comandos disponibles\n"
         "/estado - Consultar el estado del robot\n"
         "/guardadas - Ver ofertas guardadas\n"
-        "/modo - Elegir prácticas, trabajo o ambos\n\n"
+        "/modo - Elegir prácticas, trabajo o ambos\n"
+        "/buscar - Lanzar una búsqueda ahora\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -165,8 +181,8 @@ async def status(
         f"Versión: {__version__}\n"
         "Telegram: Conectado ✅\n"
         "Base de datos: Conectada ✅\n"
-        "Fuentes de empleo: Pendientes\n"
-        "Búsqueda autónoma: No activa\n\n"
+        "Fuentes de empleo: Greenhouse, Lever\n"
+        "Búsqueda autónoma: Activa ✅ (cada {SEARCH_INTERVAL_HOURS} h)\n\n"
         f"Ofertas almacenadas: {stats['offers']} ({sources})\n"
         f"Búsquedas realizadas: {stats['runs']} "
         f"(errores: {stats['errors']})\n\n"
@@ -263,6 +279,179 @@ async def mode_command(
     )
 
 # ==================================================
+# CICLO AUTÓNOMO
+# ==================================================
+
+MAX_NOTIFICATIONS_PER_CYCLE = 10
+
+FEEDBACK_CODES = {"s": "saved", "d": "discarded", "a": "applied"}
+
+FEEDBACK_MESSAGES = {
+    "saved": "⭐ Guardada",
+    "discarded": "🚫 Descartada",
+    "applied": "📨 Candidatura registrada",
+}
+
+
+def offer_keyboard(offer: JobOffer) -> InlineKeyboardMarkup:
+    """Botones de feedback de una oferta."""
+
+    prefix = offer.unique_id[:32]
+
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("⭐ Guardar", callback_data=f"fb:s:{prefix}"),
+        InlineKeyboardButton("🚫 Descartar", callback_data=f"fb:d:{prefix}"),
+        InlineKeyboardButton("📨 Candidatura", callback_data=f"fb:a:{prefix}"),
+    ]])
+
+
+def offer_message(offer: JobOffer, preferences: dict, keywords: dict) -> str:
+    """Texto de notificación con la explicación."""
+
+    result = score_offer(offer, preferences, keywords)
+
+    return (
+        f"🔔 NUEVA OPORTUNIDAD\n\n{offer.summary()}\n\n"
+        f"¿Por qué?\n{result.explanation()}"
+    )[:4000]
+
+
+async def run_search(application: Application) -> tuple[int, int]:
+    """Ejecuta un ciclo completo. Devuelve (nuevas, notificadas)."""
+
+    data = application.bot_data
+
+    async with data["search_lock"]:
+
+        db = data["db"]
+        preferences = load_preferences()
+        keywords = load_keywords()
+        sources = build_sources(load_companies())
+
+        new_offers = await run_cycle(db, sources, preferences, keywords)
+        sent = 0
+
+        for user_id in TELEGRAM_ALLOWED_USER_IDS:
+
+            mode = db.get_search_mode(
+                user_id, preferences.get("search_mode", "both")
+            )
+
+            selected = select_for_user(
+                new_offers, mode, MINIMUM_SCORE,
+                MAX_NOTIFICATIONS_PER_CYCLE,
+            )
+
+            for offer in selected:
+
+                try:
+                    await application.bot.send_message(
+                        chat_id=user_id,
+                        text=offer_message(offer, preferences, keywords),
+                        reply_markup=offer_keyboard(offer),
+                        link_preview_options=LinkPreviewOptions(
+                            is_disabled=True
+                        ),
+                    )
+
+                except TelegramError as error:
+                    logger.warning(
+                        "No se pudo notificar: %s", type(error).__name__
+                    )
+                    continue
+
+                db.mark_notified(offer.unique_id)
+                sent += 1
+
+        logger.info(
+            "Ciclo completado | Nuevas: %d | Notificaciones: %d",
+            len(new_offers), sent,
+        )
+
+        return len(new_offers), sent
+
+
+async def search_job(context: ContextTypes.DEFAULT_TYPE):
+    """Tarea periódica del robot."""
+
+    try:
+        await run_search(context.application)
+
+    except Exception as error:
+        logger.error(
+            "Error en la búsqueda periódica: %s", type(error).__name__
+        )
+
+
+async def search_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Lanza una búsqueda inmediata (/buscar)."""
+
+    if not await check_access(update):
+        return
+
+    if context.application.bot_data["search_lock"].locked():
+        await update.effective_message.reply_text(
+            "⏳ Ya hay una búsqueda en curso."
+        )
+        return
+
+    await update.effective_message.reply_text(
+        "🔎 Buscando oportunidades... Te aviso al terminar."
+    )
+
+    chat_id = update.effective_chat.id
+    application = context.application
+
+    async def task():
+
+        try:
+            new, sent = await run_search(application)
+            text = (
+                "✅ Búsqueda terminada.\n"
+                f"Ofertas nuevas: {new}\n"
+                f"Notificaciones enviadas: {sent}"
+            )
+
+        except Exception as error:
+            logger.error("Error en /buscar: %s", type(error).__name__)
+            text = "⚠️ La búsqueda ha fallado. Revisa los registros."
+
+        await application.bot.send_message(chat_id=chat_id, text=text)
+
+    application.create_task(task())
+
+
+async def feedback_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Gestiona los botones Guardar, Descartar y Candidatura."""
+
+    query = update.callback_query
+
+    if not is_authorized(update):
+        await query.answer()
+        return
+
+    _, code, prefix = query.data.split(":")
+    state = FEEDBACK_CODES[code]
+
+    db = context.application.bot_data["db"]
+    offer_id = db.find_offer_id(prefix)
+
+    if offer_id is None:
+        await query.answer("Oferta no encontrada.", show_alert=True)
+        return
+
+    db.set_feedback(update.effective_user.id, offer_id, state)
+
+    await query.answer(FEEDBACK_MESSAGES[state])
+    await query.edit_message_reply_markup(reply_markup=None)
+
+# ==================================================
 # COMANDOS DESCONOCIDOS
 # ==================================================
 
@@ -311,6 +500,7 @@ async def post_init(application: Application):
         BotCommand("estado", "Estado del robot"),
         BotCommand("guardadas", "Ofertas guardadas"),
         BotCommand("modo", "Modo de búsqueda"),
+        BotCommand("buscar", "Buscar ahora"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -366,6 +556,15 @@ def create_application() -> Application:
 
     application.bot_data["db"] = Database(DATABASE_FILE)
 
+    application.bot_data["search_lock"] = asyncio.Lock()
+
+    application.job_queue.run_repeating(
+        search_job,
+        interval=SEARCH_INTERVAL_HOURS * 3600,
+        first=30,
+        name="busqueda_periodica",
+    )
+
     application.add_handler(
         CommandHandler("start", start)
     )
@@ -384,6 +583,17 @@ def create_application() -> Application:
 
     application.add_handler(
         CommandHandler("modo", mode_command)
+    )
+
+    application.add_handler(
+        CommandHandler("buscar", search_command)
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            feedback_callback,
+            pattern=r"^fb:[sda]:[0-9a-f]{32}$",
+        )
     )
 
     application.add_handler(

@@ -126,3 +126,9 @@ def test_search_mode_default_set_and_invalid(db):
     assert db.get_search_mode(2) == "both"
     with pytest.raises(ValueError):
         db.set_search_mode(1, "otro")
+
+def test_find_offer_id_by_prefix(db):
+    offer = make_offer("1")
+    db.save_offer(offer)
+    assert db.find_offer_id(offer.unique_id[:32]) == offer.unique_id
+    assert db.find_offer_id("zzzz") is None

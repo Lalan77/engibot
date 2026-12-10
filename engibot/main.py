@@ -69,7 +69,7 @@ def main():
         logger.info("Esperando mensajes de Telegram.")
 
         application.run_polling(
-            allowed_updates=["message"]
+            allowed_updates=["message", "callback_query"]
         )
 
     except ValueError as error:
