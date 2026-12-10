@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from engibot.config import RESOURCE_DIR
+from engibot.models import SEARCH_MODES
 
 
 # ==================================================
@@ -134,6 +135,15 @@ def validate_preferences(preferences: dict):
 
         raise PreferencesError(
             "Debe permitirse alguna modalidad de trabajo."
+        )
+
+    mode = preferences.get("search_mode", "both")
+
+    if mode not in SEARCH_MODES:
+
+        raise PreferencesError(
+            "search_mode debe ser uno de: "
+            + ", ".join(SEARCH_MODES)
         )
 
     limit = preferences["max_results_per_source"]

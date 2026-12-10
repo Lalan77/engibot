@@ -15,5 +15,8 @@
         "es",
         "en"
     ],
+    
+    "search_mode": "both",
+
     "max_results_per_source": 20
 }

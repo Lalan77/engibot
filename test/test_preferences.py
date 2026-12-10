@@ -117,3 +117,13 @@ def test_invalid_json(tmp_path):
     with pytest.raises(PreferencesError):
 
         load_json(file_path)
+
+def test_invalid_search_mode():
+
+    preferences = load_preferences()
+
+    preferences["search_mode"] = "otro"
+
+    with pytest.raises(PreferencesError):
+
+        validate_preferences(preferences)

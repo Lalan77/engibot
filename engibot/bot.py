@@ -27,6 +27,7 @@ from engibot.config import (
 )
 
 from engibot.database import Database
+from engibot.preferences import load_preferences
 
 
 logger = logging.getLogger(__name__)
@@ -133,7 +134,8 @@ async def help_command(
         "/start - Iniciar EngiBot\n"
         "/help - Mostrar los comandos disponibles\n"
         "/estado - Consultar el estado del robot\n"
-        "/guardadas - Ver ofertas guardadas\n\n"
+        "/guardadas - Ver ofertas guardadas\n"
+        "/modo - Elegir prácticas, trabajo o ambos\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -172,6 +174,10 @@ async def status(
         f"Puntuación mínima: {MINIMUM_SCORE}/100"
     )
 
+# ==================================================
+# COMANDO /guardadas
+# ==================================================
+
 async def saved_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -196,6 +202,65 @@ async def saved_command(
 
     await update.effective_message.reply_text(text[:4000])
 
+# ==================================================
+# COMANDO /modo
+# ==================================================
+
+MODE_ALIASES = {
+    "practicas": "internships",
+    "prácticas": "internships",
+    "becas": "internships",
+    "trabajo": "jobs",
+    "trabajos": "jobs",
+    "ambos": "both",
+}
+
+MODE_LABELS = {
+    "internships": "Prácticas y becas",
+    "jobs": "Trabajos",
+    "both": "Prácticas, becas y trabajos",
+}
+
+
+async def mode_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra o cambia el modo de búsqueda."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    user_id = update.effective_user.id
+    default = load_preferences().get("search_mode", "both")
+
+    if context.args:
+        mode = MODE_ALIASES.get(context.args[0].lower())
+
+        if mode is None:
+            await update.effective_message.reply_text(
+                "Modo no válido. Usa: /modo practicas, "
+                "/modo trabajo o /modo ambos."
+            )
+            return
+
+        db.set_search_mode(user_id, mode)
+
+        await update.effective_message.reply_text(
+            f"✅ Modo de búsqueda: {MODE_LABELS[mode]}"
+        )
+        return
+
+    current = db.get_search_mode(user_id, default)
+
+    await update.effective_message.reply_text(
+        f"🔎 Modo actual: {MODE_LABELS[current]}\n\n"
+        "Cámbialo con:\n"
+        "/modo practicas - Solo prácticas y becas\n"
+        "/modo trabajo - Solo trabajos\n"
+        "/modo ambos - Todo"
+    )
 
 # ==================================================
 # COMANDOS DESCONOCIDOS
@@ -245,6 +310,7 @@ async def post_init(application: Application):
         BotCommand("help", "Mostrar ayuda"),
         BotCommand("estado", "Estado del robot"),
         BotCommand("guardadas", "Ofertas guardadas"),
+        BotCommand("modo", "Modo de búsqueda"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -314,6 +380,10 @@ def create_application() -> Application:
 
     application.add_handler(
         CommandHandler("guardadas", saved_command)
+    )
+
+    application.add_handler(
+        CommandHandler("modo", mode_command)
     )
 
     application.add_handler(

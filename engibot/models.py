@@ -21,6 +21,12 @@ class JobType(str, Enum):
     FREELANCE = "freelance"
     UNKNOWN = "unknown"
 
+# ==================================================
+# MODOS DE BÚSQUEDA
+# ==================================================
+
+SEARCH_MODES = ("internships", "jobs", "both")
+
 
 # ==================================================
 # MODALIDADES DE TRABAJO

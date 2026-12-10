@@ -118,3 +118,11 @@ def test_runs_and_stats(db):
     assert stats["found"] == 5
     assert stats["new"] == 1
     assert stats["errors"] == 1
+
+def test_search_mode_default_set_and_invalid(db):
+    assert db.get_search_mode(1) == "both"
+    db.set_search_mode(1, "internships")
+    assert db.get_search_mode(1) == "internships"
+    assert db.get_search_mode(2) == "both"
+    with pytest.raises(ValueError):
+        db.set_search_mode(1, "otro")

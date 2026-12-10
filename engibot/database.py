@@ -3,7 +3,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from engibot.models import JobOffer, JobType, WorkMode
+from engibot.models import SEARCH_MODES, JobOffer, JobType, WorkMode
 
 
 # ==================================================
@@ -52,6 +52,12 @@ CREATE TABLE IF NOT EXISTS feedback (
     PRIMARY KEY (user_id, offer_id),
     FOREIGN KEY (offer_id) REFERENCES offers (unique_id)
         ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id     INTEGER PRIMARY KEY,
+    search_mode TEXT NOT NULL
+                CHECK (search_mode IN ('internships', 'jobs', 'both'))
 );
 
 CREATE TABLE IF NOT EXISTS search_runs (
@@ -301,6 +307,35 @@ class Database:
         ).fetchall()
 
         return [self._row_to_offer(row) for row in rows]
+
+
+    def get_search_mode(self, user_id: int, default: str = "both") -> str:
+        """Devuelve el modo de búsqueda de un usuario."""
+
+        row = self._conn.execute(
+            "SELECT search_mode FROM user_settings WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+
+        return row["search_mode"] if row else default
+
+
+    def set_search_mode(self, user_id: int, mode: str):
+        """Guarda el modo de búsqueda de un usuario."""
+
+        if mode not in SEARCH_MODES:
+            raise ValueError(f"Modo de búsqueda no válido: {mode}")
+
+        self._conn.execute(
+            """
+            INSERT INTO user_settings (user_id, search_mode)
+            VALUES (?, ?)
+            ON CONFLICT (user_id) DO UPDATE
+            SET search_mode = excluded.search_mode
+            """,
+            (user_id, mode),
+        )
+        self._conn.commit()
 
 
     # ----------------------------------------------
