@@ -39,7 +39,7 @@ from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
 from engibot.search import build_sources, load_companies, run_cycle, select_for_user
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
-
+from engibot.profile import extract_profile
 
 
 logger = logging.getLogger(__name__)
@@ -487,18 +487,28 @@ async def cv_handler(
         )
         return
 
+    profile = extract_profile(text)
+
     context.user_data["cv_text"] = text
+    context.user_data["profile"] = profile
 
     logger.info(
-        "CV leído para el usuario %s: %d caracteres",
-        update.effective_user.id, len(text),
+        "CV leído para el usuario %s: %d caracteres, %d tecnologías",
+        update.effective_user.id, len(text), len(profile.technologies),
     )
 
-    await message.reply_text(
-        "✅ CV leído correctamente.\n"
-        f"Palabras detectadas: {len(text.split())}\n\n"
-        "En la siguiente fase extraeré tu perfil profesional."
-    )
+    extra = ""
+
+    if profile.warnings:
+        extra += "\n\n⚠️ " + "\n⚠️ ".join(profile.warnings)
+
+    if profile.missing:
+        extra += (
+            "\n\n❓ No he podido detectar: "
+            + ", ".join(profile.missing)
+        )
+
+    await message.reply_text(profile.summary() + extra)
 
 # ==================================================
 # COMANDOS DESCONOCIDOS

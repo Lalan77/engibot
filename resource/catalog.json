@@ -1,0 +1,37 @@
+{
+    "technologies": [
+        "C", "C++", "C#", "Python", "Java", "JavaScript", "TypeScript",
+        "Rust", "Go", "Ada", "Assembly", "MATLAB", "Bash", "SQL",
+        "VHDL", "Verilog", "SystemVerilog", "FPGA", "Vivado", "Quartus",
+        "ESP32", "ESP-IDF", "Arduino", "STM32", "ARM", "Cortex-M", "PIC",
+        "Raspberry Pi", "FreeRTOS", "Zephyr", "RTOS",
+        "ROS", "ROS 2", "Webots", "Gazebo", "OpenCV",
+        "Linux", "Docker", "Git", "GitHub", "CMake", "Yocto",
+        "CAN", "I2C", "SPI", "UART", "MQTT", "Modbus", "Bluetooth",
+        "LoRa", "Wi-Fi", "TCP/IP", "USB",
+        "KiCad", "Altium", "LabVIEW", "Simulink",
+        "TensorFlow", "PyTorch", "React", "Node.js", "AWS", "Azure"
+    ],
+    "areas": {
+        "embedded systems": ["embedded systems", "sistemas embebidos", "sistemas empotrados", "software embebido", "embedded software", "firmware"],
+        "FPGA": ["fpga", "diseño digital", "digital design", "vhdl", "verilog"],
+        "robotics": ["robotics", "robótica", "robot"],
+        "IoT": ["iot", "internet of things", "internet de las cosas"],
+        "hardware": ["hardware", "electrónica", "electronics", "pcb"],
+        "real-time systems": ["tiempo real", "real-time", "real time", "rtos"],
+        "automation": ["automatización", "automation", "control"],
+        "operating systems": ["sistemas operativos", "operating systems", "kernel"],
+        "software development": ["desarrollo de software", "software development", "backend", "frontend", "full stack", "fullstack"],
+        "data / AI": ["machine learning", "inteligencia artificial", "artificial intelligence", "data science", "ciencia de datos"],
+        "cybersecurity": ["ciberseguridad", "cybersecurity", "seguridad informática"],
+        "networks": ["redes", "networking", "telecomunicaciones", "telecommunications"]
+    },
+    "languages": {
+        "es": ["español", "castellano", "spanish"],
+        "en": ["inglés", "ingles", "english"],
+        "fr": ["francés", "frances", "french"],
+        "de": ["alemán", "aleman", "german"],
+        "pt": ["portugués", "portugues", "portuguese"],
+        "it": ["italiano", "italian"]
+    }
+}
