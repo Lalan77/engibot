@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS search_runs (
     error       TEXT
 );
 """
-
+# Tablas con datos propios de cada usuario (se vacían en /reset).
+USER_TABLES = ("feedback", "notifications", "user_settings")
 
 def _now() -> str:
     """Devuelve la fecha actual en ISO 8601 (UTC)."""
@@ -389,6 +390,36 @@ class Database:
     # ----------------------------------------------
     # REGISTRO DE BÚSQUEDAS
     # ----------------------------------------------
+
+    def reset_user(self, user_id: int) -> dict[str, int]:
+        """Borra los datos de un usuario (feedback, envíos y ajustes)."""
+
+        deleted = {}
+
+        for table in USER_TABLES:
+            cursor = self._conn.execute(
+                f"DELETE FROM {table} WHERE user_id = ?", (user_id,)
+            )
+            deleted[table] = cursor.rowcount
+
+        self._conn.commit()
+
+        return deleted
+
+
+    def reset_all(self) -> dict[str, int]:
+        """Vacía por completo la base de datos (todas las tablas)."""
+
+        deleted = {}
+
+        for table in (*USER_TABLES, "offers", "search_runs"):
+            cursor = self._conn.execute(f"DELETE FROM {table}")
+            deleted[table] = cursor.rowcount
+
+        self._conn.commit()
+        self._conn.execute("VACUUM")
+
+        return deleted
 
     def start_run(self, source: str, query: str) -> int:
         """Registra el inicio de una búsqueda y devuelve su id."""

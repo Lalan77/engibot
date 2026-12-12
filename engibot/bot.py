@@ -148,7 +148,8 @@ async def help_command(
         "/estado - Consultar el estado del robot\n"
         "/guardadas - Ver ofertas guardadas\n"
         "/modo - Elegir prácticas, trabajo o ambos\n"
-        "/buscar - Lanzar una búsqueda ahora\n\n"
+        "/buscar - Lanzar una búsqueda ahora\n"
+        "/reset - Reiniciar el bot\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -465,6 +466,130 @@ async def feedback_callback(
     await query.edit_message_reply_markup(reply_markup=None)
 
 
+# ==================================================
+# REINICIO DEL BOT (/reset)
+# ==================================================
+
+RESET_TEXTS = {
+    "user": (
+        "🧹 REINICIAR MI SEGUIMIENTO\n\n"
+        "Se borrará: tu feedback (guardadas, descartadas y candidaturas), "
+        "el registro de ofertas que ya te envié, tu modo de búsqueda y el "
+        "perfil de tu CV.\n\n"
+        "Se conservan las ofertas almacenadas (se volverán a puntuar y a "
+        "enviar desde cero)."
+    ),
+    "all": (
+        "🗑 BORRAR TODO\n\n"
+        "Se vaciará la base de datos completa: todas las ofertas, el "
+        "feedback y los ajustes de todos los usuarios, y el historial de "
+        "búsquedas.\n\n"
+        "El bot empezará de cero y volverá a buscar en las fuentes."
+    ),
+}
+
+
+async def reset_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra las opciones de reinicio."""
+
+    if not await check_access(update):
+        return
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(
+            "🧹 Reiniciar mi seguimiento", callback_data="rs:ask:user"
+        )],
+        [InlineKeyboardButton(
+            "🗑 Borrar TODO", callback_data="rs:ask:all"
+        )],
+        [InlineKeyboardButton("Cancelar", callback_data="rs:no")],
+    ])
+
+    await update.effective_message.reply_text(
+        "♻️ REINICIAR ENGIBOT\n\n"
+        "Elige qué quieres borrar. Te pediré confirmación antes de "
+        "hacer nada.",
+        reply_markup=keyboard,
+    )
+
+
+async def reset_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Gestiona los botones de /reset (pide confirmación y ejecuta)."""
+
+    query = update.callback_query
+
+    if not is_authorized(update):
+        await query.answer()
+        return
+
+    parts = query.data.split(":")
+    action = parts[1]
+
+    if action == "no":
+        await query.answer()
+        await query.edit_message_text(
+            "Operación cancelada. No se ha borrado nada."
+        )
+        return
+
+    scope = parts[2]
+
+    if action == "ask":
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "✅ Sí, borrar", callback_data=f"rs:do:{scope}"
+            ),
+            InlineKeyboardButton("Cancelar", callback_data="rs:no"),
+        ]])
+
+        await query.answer()
+        await query.edit_message_text(
+            RESET_TEXTS[scope]
+            + "\n\n⚠️ Esta acción no se puede deshacer. ¿Confirmas?",
+            reply_markup=keyboard,
+        )
+        return
+
+    # action == "do"
+    data = context.application.bot_data
+    lock = data["search_lock"]
+
+    if lock.locked():
+        await query.answer(
+            "Hay una búsqueda en curso. Inténtalo en unos minutos.",
+            show_alert=True,
+        )
+        return
+
+    user_id = update.effective_user.id
+
+    async with lock:
+
+        if scope == "all":
+            deleted = data["db"].reset_all()
+        else:
+            deleted = data["db"].reset_user(user_id)
+
+    context.user_data.clear()
+
+    logger.warning(
+        "Reinicio '%s' ejecutado por %s: %s", scope, user_id, deleted
+    )
+
+    await query.answer("Hecho")
+    await query.edit_message_text(
+        "✅ Reinicio completado.\n"
+        + "\n".join(f"{table}: {count}" for table, count in deleted.items())
+        + "\n\nUsa /buscar para empezar de nuevo."
+    )
+
+
 async def cv_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE
@@ -576,6 +701,7 @@ async def post_init(application: Application):
         BotCommand("guardadas", "Ofertas guardadas"),
         BotCommand("modo", "Modo de búsqueda"),
         BotCommand("buscar", "Buscar ahora"),
+        BotCommand("reset", "Reiniciar el bot"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -673,6 +799,17 @@ def create_application() -> Application:
 
     application.add_handler(
         MessageHandler(filters.Document.ALL, cv_handler)
+    )
+
+    application.add_handler(
+        CommandHandler("reset", reset_command)
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            reset_callback,
+            pattern=r"^rs:(ask:(user|all)|do:(user|all)|no)$",
+        )
     )
 
     application.add_handler(

@@ -132,3 +132,39 @@ def test_find_offer_id_by_prefix(db):
     db.save_offer(offer)
     assert db.find_offer_id(offer.unique_id[:32]) == offer.unique_id
     assert db.find_offer_id("zzzz") is None
+
+
+def test_reset_user_only_affects_that_user(db):
+    offer = make_offer("1", score=80)
+    db.save_offer(offer)
+    for user in (1, 2):
+        db.set_feedback(user, offer.unique_id, "saved")
+        db.mark_sent(user, offer.unique_id)
+    db.set_search_mode(1, "internships")
+
+    deleted = db.reset_user(1)
+
+    assert deleted["feedback"] == 1
+    assert db.get_feedback(1, offer.unique_id) is None
+    assert db.get_feedback(2, offer.unique_id) == "saved"
+    assert db.get_search_mode(1) == "both"
+    assert db.count_offers() == 1
+    assert len(db.list_unseen(1, 0)) == 1
+    assert db.list_unseen(2, 0) == []
+
+
+def test_reset_all_empties_everything(db):
+    offer = make_offer("1", score=80)
+    db.save_offer(offer)
+    db.set_feedback(1, offer.unique_id, "saved")
+    db.mark_sent(1, offer.unique_id)
+    db.set_search_mode(1, "jobs")
+    db.finish_run(db.start_run("lever", "x"), 1, 1)
+
+    db.reset_all()
+
+    stats = db.stats()
+    assert stats["offers"] == 0
+    assert stats["runs"] == 0
+    assert db.get_feedback(1, offer.unique_id) is None
+    assert db.get_search_mode(1) == "both"
