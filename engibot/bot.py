@@ -37,9 +37,10 @@ from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
-from engibot.search import build_sources, load_companies, pending_for_user, prepare_batches
+from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
-from engibot.profile import extract_profile
+from engibot.profile import ProfessionalProfile, extract_profile
+
 
 
 logger = logging.getLogger(__name__)
@@ -149,7 +150,8 @@ async def help_command(
         "/guardadas - Ver ofertas guardadas\n"
         "/modo - Elegir prácticas, trabajo o ambos\n"
         "/buscar - Lanzar una búsqueda ahora\n"
-        "/reset - Reiniciar el bot\n\n"
+        "/reset - Reiniciar el bot\n"
+        "/perfil - Ver mi perfil\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -344,7 +346,7 @@ async def run_search(
                 try:
                     await application.bot.send_message(
                         chat_id=user_id,
-                        text=offer_message(offer, preferences, keywords),
+                        text=offer_message(offer, preferences, keywords_for_user(db, user_id, keywords),),
                         reply_markup=offer_keyboard(offer),
                         link_preview_options=LinkPreviewOptions(
                             is_disabled=True
@@ -360,16 +362,7 @@ async def run_search(
                 db.mark_sent(user_id, offer.unique_id)
                 sent += 1
 
-        default_mode = preferences.get("search_mode", "both")
-
-        remaining = sum(
-            len(pending_for_user(
-                db, user_id,
-                db.get_search_mode(user_id, default_mode),
-                MINIMUM_SCORE,
-            ))
-            for user_id in TELEGRAM_ALLOWED_USER_IDS
-        )
+            remaining = count_pending(db, TELEGRAM_ALLOWED_USER_IDS, preferences, keywords, MINIMUM_SCORE)
 
         logger.info(
             "Ciclo completado | Nuevas: %s | Enviadas: %d | Pendientes: %d",
@@ -465,6 +458,34 @@ async def feedback_callback(
     await query.answer(FEEDBACK_MESSAGES[state])
     await query.edit_message_reply_markup(reply_markup=None)
 
+
+# ==================================================
+# COMANDO /perfil
+# ==================================================
+
+async def profile_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra el perfil guardado del usuario."""
+
+    if not await check_access(update):
+        return
+
+    data = context.application.bot_data["db"].get_profile(
+        update.effective_user.id
+    )
+
+    if not data:
+        await update.effective_message.reply_text(
+            "Todavía no tienes perfil. Envíame tu CV (PDF o .docx) como "
+            "documento y lo crearé."
+        )
+        return
+
+    await update.effective_message.reply_text(
+        ProfessionalProfile.from_dict(data).summary()
+    )
 
 # ==================================================
 # REINICIO DEL BOT (/reset)
@@ -630,8 +651,9 @@ async def cv_handler(
 
     profile = extract_profile(text)
 
-    context.user_data["cv_text"] = text
-    context.user_data["profile"] = profile
+    context.application.bot_data["db"].save_profile(
+        update.effective_user.id, profile.to_dict()
+    )
 
     logger.info(
         "CV leído para el usuario %s: %d caracteres, %d tecnologías",
@@ -649,7 +671,11 @@ async def cv_handler(
             + ", ".join(profile.missing)
         )
 
-    await message.reply_text(profile.summary() + extra)
+    await message.reply_text(
+        profile.summary() + extra
+        + "\n\n💾 Perfil guardado: lo usaré para tus búsquedas. "
+        "Consúltalo con /perfil."
+    )
 
 # ==================================================
 # COMANDOS DESCONOCIDOS
@@ -702,6 +728,7 @@ async def post_init(application: Application):
         BotCommand("modo", "Modo de búsqueda"),
         BotCommand("buscar", "Buscar ahora"),
         BotCommand("reset", "Reiniciar el bot"),
+        BotCommand("perfil", "Ver mi perfil"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -810,6 +837,10 @@ def create_application() -> Application:
             reset_callback,
             pattern=r"^rs:(ask:(user|all)|do:(user|all)|no)$",
         )
+    )
+
+    application.add_handler(
+        CommandHandler("perfil", profile_command)
     )
 
     application.add_handler(

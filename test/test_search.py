@@ -11,7 +11,8 @@ from engibot.search import (
     run_cycle,
     select_for_user,
     prepare_batches,
-    rescore_all,
+    count_pending,
+    keywords_for_user,
 )
 from engibot.sources.base import JobSource, SourceError
 
@@ -185,10 +186,62 @@ def test_backlog_drains_across_cycles(db):
         o.unique_id for o in second[1]
     }
 
-def test_rescore_all_updates_stored_scores(db):
-    offer = _scored("1", 99, title="Accountant", job_type=JobType.FULL_TIME)
-    db.save_offer(offer)
-    changed = rescore_all(db, PREFERENCES, KEYWORDS)
-    assert changed == 1
-    assert db.get_offer(offer.unique_id).score < 99
-    assert rescore_all(db, PREFERENCES, KEYWORDS) == 0
+ROBOTICS_PROFILE = {
+    "technologies": [],
+    "areas": ["robotics"],
+    "languages": {},
+    "seniority": "student",
+    "years_experience": None,
+    "seeks_internship": True,
+    "missing": [],
+    "warnings": [],
+}
+
+
+def test_keywords_for_user_uses_profile_or_default(db):
+    assert keywords_for_user(db, 1, KEYWORDS) is KEYWORDS
+    db.save_profile(1, ROBOTICS_PROFILE)
+    keywords = keywords_for_user(db, 1, KEYWORDS)
+    assert "robotics" in keywords["preferred_areas"]
+    assert "senior" in keywords["excluded_keywords"]
+
+
+def test_each_user_is_scored_with_their_own_profile(db):
+    firmware = make_offer("1", "Firmware Intern", job_type=JobType.INTERNSHIP)
+    robots = make_offer("2", "Robotics Intern", job_type=JobType.INTERNSHIP)
+    db.save_offers([firmware, robots])
+    db.save_profile(2, ROBOTICS_PROFILE)
+
+    _, batches = asyncio.run(
+        prepare_batches(db, [FakeSource([])], PREFERENCES, KEYWORDS,
+                        [1, 2], 50, 10)
+    )
+
+    assert [o.source_id for o in batches[1]] == ["1"]
+    assert [o.source_id for o in batches[2]] == ["2"]
+
+
+def test_queries_of_all_users_are_merged(db):
+    seen = []
+
+    class SpySource(FakeSource):
+        async def search(self, keywords, location="", limit=20):
+            seen.append(keywords)
+            return []
+
+    db.save_profile(2, ROBOTICS_PROFILE)
+    asyncio.run(
+        prepare_batches(db, [SpySource()], PREFERENCES, KEYWORDS,
+                        [1, 2], 50, 10)
+    )
+    assert "firmware" in seen
+    assert "robotics" in seen
+
+
+def test_count_pending_uses_user_profile(db):
+    db.save_offers([
+        make_offer("1", "Robotics Intern", job_type=JobType.INTERNSHIP)
+    ])
+    assert count_pending(db, [1], PREFERENCES, KEYWORDS, 50) == 0
+    db.save_profile(1, ROBOTICS_PROFILE)
+    assert count_pending(db, [1], PREFERENCES, KEYWORDS, 50) == 1

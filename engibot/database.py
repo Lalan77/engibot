@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS notifications (
         ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS profiles (
+    user_id    INTEGER PRIMARY KEY,
+    data       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id     INTEGER PRIMARY KEY,
     search_mode TEXT NOT NULL
@@ -81,7 +87,7 @@ CREATE TABLE IF NOT EXISTS search_runs (
 );
 """
 # Tablas con datos propios de cada usuario (se vacían en /reset).
-USER_TABLES = ("feedback", "notifications", "user_settings")
+USER_TABLES = ("feedback", "notifications", "user_settings", "profiles")
 
 def _now() -> str:
     """Devuelve la fecha actual en ISO 8601 (UTC)."""
@@ -276,18 +282,27 @@ class Database:
         ).fetchone()[0]
 
 
-    def list_unseen(self, user_id: int, min_score: float) -> list[JobOffer]:
-        """Ofertas no enviadas a este usuario y sin feedback suyo."""
+    def list_unseen(
+        self, user_id: int, min_score: float | None = None
+    ) -> list[JobOffer]:
+        """Ofertas no enviadas a este usuario y sin feedback suyo.
+
+        Si se indica min_score, filtra por la puntuación almacenada.
+        """
+
+        score_filter = "o.score >= ? AND " if min_score is not None else ""
+        params = ([min_score] if min_score is not None else []) + [
+            user_id, user_id,
+        ]
 
         rows = self._conn.execute(
-            "SELECT o.* FROM offers o "
-            "WHERE o.score >= ? "
-            "AND NOT EXISTS (SELECT 1 FROM notifications n "
+            "SELECT o.* FROM offers o WHERE " + score_filter +
+            "NOT EXISTS (SELECT 1 FROM notifications n "
             "WHERE n.offer_id = o.unique_id AND n.user_id = ?) "
             "AND NOT EXISTS (SELECT 1 FROM feedback f "
             "WHERE f.offer_id = o.unique_id AND f.user_id = ?) "
             "ORDER BY o.score DESC, o.discovered_at DESC",
-            (min_score, user_id, user_id),
+            params,
         ).fetchall()
 
         return [self._row_to_offer(row) for row in rows]
@@ -390,6 +405,31 @@ class Database:
     # ----------------------------------------------
     # REGISTRO DE BÚSQUEDAS
     # ----------------------------------------------
+
+    def save_profile(self, user_id: int, data: dict):
+        """Guarda (o sustituye) el perfil profesional de un usuario."""
+
+        self._conn.execute(
+            """
+            INSERT INTO profiles (user_id, data, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT (user_id) DO UPDATE
+            SET data = excluded.data, updated_at = excluded.updated_at
+            """,
+            (user_id, json.dumps(data, ensure_ascii=False), _now()),
+        )
+        self._conn.commit()
+
+
+    def get_profile(self, user_id: int) -> dict | None:
+        """Devuelve el perfil guardado de un usuario, si existe."""
+
+        row = self._conn.execute(
+            "SELECT data FROM profiles WHERE user_id = ?", (user_id,)
+        ).fetchone()
+
+        return json.loads(row["data"]) if row else None
+
 
     def reset_user(self, user_id: int) -> dict[str, int]:
         """Borra los datos de un usuario (feedback, envíos y ajustes)."""

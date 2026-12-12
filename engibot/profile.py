@@ -46,6 +46,14 @@ class ProfessionalProfile:
     def to_dict(self) -> dict:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "ProfessionalProfile":
+        """Reconstruye un perfil guardado (ignora campos desconocidos)."""
+
+        known = {f for f in cls.__dataclass_fields__}
+
+        return cls(**{k: v for k, v in data.items() if k in known})
+
     def summary(self) -> str:
         """Resumen legible para el usuario."""
 
@@ -167,8 +175,16 @@ def extract_profile(
 # CONVERSIÓN A PALABRAS CLAVE (compatible con scoring)
 # ==================================================
 
-def profile_to_keywords(profile: ProfessionalProfile) -> dict:
-    """Genera un diccionario con el formato de keywords.json."""
+def profile_to_keywords(
+    profile: ProfessionalProfile, catalog: dict | None = None
+) -> dict:
+    """Genera un diccionario con el formato de keywords.json.
+
+    Las áreas se amplían con sus sinónimos del catálogo para no perder
+    ofertas que usan otra palabra ("embedded", "firmware"...).
+    """
+
+    catalog = catalog or load_catalog()
 
     candidates = list(profile.areas[:5]) + [
         tech for tech in profile.technologies if len(tech) > 3
@@ -194,9 +210,18 @@ def profile_to_keywords(profile: ProfessionalProfile) -> dict:
         else []
     )
 
+    areas = []
+
+    for area in profile.areas:
+
+        for term in [area, *catalog["areas"].get(area, [])]:
+
+            if term.lower() not in (a.lower() for a in areas):
+                areas.append(term)
+
     return {
         "search_queries": queries or ["engineer"],
-        "preferred_areas": list(profile.areas),
+        "preferred_areas": areas,
         "preferred_technologies": list(profile.technologies),
         "preferred_keywords": level_keywords,
         "excluded_keywords": excluded,

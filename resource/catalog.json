@@ -13,13 +13,13 @@
         "TensorFlow", "PyTorch", "React", "Node.js", "AWS", "Azure"
     ],
     "areas": {
-        "embedded systems": ["embedded systems", "sistemas embebidos", "sistemas empotrados", "software embebido", "embedded software", "firmware"],
+                "embedded systems": ["embedded systems", "embedded", "sistemas embebidos", "sistemas empotrados", "embebido", "empotrado", "software embebido", "embedded software", "firmware"],
         "FPGA": ["fpga", "diseño digital", "digital design", "vhdl", "verilog"],
         "robotics": ["robotics", "robótica", "robot"],
         "IoT": ["iot", "internet of things", "internet de las cosas"],
         "hardware": ["hardware", "electrónica", "electronics", "pcb"],
         "real-time systems": ["tiempo real", "real-time", "real time", "rtos"],
-        "automation": ["automatización", "automation", "control"],
+        "automation": ["automatización", "automation"],
         "operating systems": ["sistemas operativos", "operating systems", "kernel"],
         "software development": ["desarrollo de software", "software development", "backend", "frontend", "full stack", "fullstack"],
         "data / AI": ["machine learning", "inteligencia artificial", "artificial intelligence", "data science", "ciencia de datos"],

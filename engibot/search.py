@@ -8,6 +8,7 @@ from engibot.scoring import matches_mode, score_offer
 from engibot.sources.base import JobSource
 from engibot.sources.greenhouse import GreenhouseSource
 from engibot.sources.lever import LeverSource
+from engibot.profile import ProfessionalProfile, profile_to_keywords
 
 
 logger = logging.getLogger(__name__)
@@ -143,43 +144,61 @@ def select_for_user(
 
     return candidates[:max_items]
 
+def keywords_for_user(
+    db: Database, user_id: int, default_keywords: dict
+) -> dict:
+    """Palabras clave del usuario: las de su perfil o las por defecto."""
 
-def rescore_all(
-    db: Database, preferences: dict, keywords: dict
-) -> int:
-    """Recalcula la puntuación de todas las ofertas guardadas.
+    data = db.get_profile(user_id)
 
-    Así los cambios de preferencias, palabras clave o scoring se
-    aplican también a las ofertas ya almacenadas. Devuelve cuántas
-    puntuaciones han cambiado.
-    """
+    if not data:
+        return default_keywords
 
-    changed = 0
+    return profile_to_keywords(ProfessionalProfile.from_dict(data))
 
-    for offer in db.list_offers(limit=10**9):
-
-        score = score_offer(offer, preferences, keywords).score
-
-        if offer.score != score:
-            db.update_score(offer.unique_id, score)
-            changed += 1
-
-    return changed
 
 def pending_for_user(
     db: Database,
     user_id: int,
     mode: str,
     min_score: float,
+    preferences: dict,
+    keywords: dict,
 ) -> list[JobOffer]:
     """Ofertas guardadas que el usuario aún no ha visto.
 
-    Excluye las ya enviadas, las que ya tienen feedback del usuario
-    y las que no encajan con su modo. Mejor puntuación primero.
+    Las puntúa con las palabras clave del usuario, y excluye las ya
+    enviadas, las que ya tienen feedback suyo y las que no encajan con
+    su modo. Mejor puntuación primero.
     """
 
-    return select_for_user(
-        db.list_unseen(user_id, min_score), mode, min_score, 10**9
+    offers = db.list_unseen(user_id)
+
+    for offer in offers:
+        offer.score = score_offer(offer, preferences, keywords).score
+
+    return select_for_user(offers, mode, min_score, 10**9)
+
+
+def count_pending(
+    db: Database,
+    user_ids,
+    preferences: dict,
+    default_keywords: dict,
+    min_score: float,
+) -> int:
+    """Total de ofertas pendientes entre los usuarios indicados."""
+
+    default_mode = preferences.get("search_mode", "both")
+
+    return sum(
+        len(pending_for_user(
+            db, user_id,
+            db.get_search_mode(user_id, default_mode),
+            min_score, preferences,
+            keywords_for_user(db, user_id, default_keywords),
+        ))
+        for user_id in user_ids
     )
 
 
@@ -199,19 +218,38 @@ async def prepare_batches(
     lote por usuario).
     """
 
-    rescore_all(db, preferences, keywords)
-
     default_mode = preferences.get("search_mode", "both")
+    user_keywords = {
+        user: keywords_for_user(db, user, keywords) for user in user_ids
+    }
 
     def pending(user_id: int) -> list[JobOffer]:
         mode = db.get_search_mode(user_id, default_mode)
-        return pending_for_user(db, user_id, mode, min_score)
+        return pending_for_user(
+            db, user_id, mode, min_score, preferences,
+            user_keywords[user_id],
+        )
 
     searched = None
 
     if any(len(pending(user)) < batch_size for user in user_ids):
+
+        queries: list[str] = []
+
+        for user_kw in list(user_keywords.values()) or [keywords]:
+
+            for query in user_kw["search_queries"]:
+
+                if query.lower() not in (q.lower() for q in queries):
+                    queries.append(query)
+
+        merged = {
+            **keywords,
+            "search_queries": queries or keywords["search_queries"],
+        }
+
         searched = len(
-            await run_cycle(db, sources, preferences, keywords)
+            await run_cycle(db, sources, preferences, merged)
         )
 
     return searched, {

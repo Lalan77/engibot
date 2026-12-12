@@ -83,3 +83,20 @@ def test_profile_keywords_work_with_scoring():
     )
     assert score_offer(good, preferences, keywords).score > 50
     assert score_offer(senior, preferences, keywords).excluded
+
+def test_profile_roundtrip_through_dict():
+    from engibot.profile import ProfessionalProfile
+
+    profile = extract_profile(CV_TEXT)
+    restored = ProfessionalProfile.from_dict(profile.to_dict())
+    assert restored == profile
+    data = profile.to_dict()
+    data["campo_futuro"] = 1
+    assert ProfessionalProfile.from_dict(data) == profile
+
+
+def test_keywords_include_area_synonyms():
+    keywords = profile_to_keywords(extract_profile(CV_TEXT))
+    assert "embedded systems" in keywords["preferred_areas"]
+    assert "firmware" in keywords["preferred_areas"]
+    assert "embedded" in keywords["preferred_areas"]

@@ -168,3 +168,19 @@ def test_reset_all_empties_everything(db):
     assert stats["runs"] == 0
     assert db.get_feedback(1, offer.unique_id) is None
     assert db.get_search_mode(1) == "both"
+
+def test_profile_save_get_and_replace(db):
+    assert db.get_profile(1) is None
+    db.save_profile(1, {"areas": ["IoT"], "texto": "ñ"})
+    assert db.get_profile(1) == {"areas": ["IoT"], "texto": "ñ"}
+    db.save_profile(1, {"areas": ["FPGA"]})
+    assert db.get_profile(1) == {"areas": ["FPGA"]}
+    assert db.get_profile(2) is None
+
+
+def test_reset_user_deletes_profile(db):
+    db.save_profile(1, {"areas": ["IoT"]})
+    db.save_profile(2, {"areas": ["FPGA"]})
+    db.reset_user(1)
+    assert db.get_profile(1) is None
+    assert db.get_profile(2) is not None
