@@ -52,8 +52,7 @@ def test_accent_insensitive_long_terms():
 
 def test_perfect_offer_scores_100():
     offer = make_offer(
-        title="Embedded Systems Intern",
-        description="Prácticas. C, C++ y FreeRTOS.",
+        title="Prácticas Embedded Systems: C, C++ y FreeRTOS",
         job_type=JobType.INTERNSHIP,
         work_mode=WorkMode.HYBRID,
         location="Madrid, Spain",
@@ -90,7 +89,7 @@ def test_disallowed_work_mode_gives_no_location_points():
         location="Madrid",
     )
     result = score_offer(offer, PREFERENCES, KEYWORDS)
-    assert result.score == 40.0  # 30 área + 10 tipo, 0 ubicación
+    assert result.score == 45.0  # 35 área + 10 tipo, 0 ubicación
     assert "Modalidad no deseada" in result.explanation()
 
 
@@ -145,3 +144,41 @@ def test_mode_filter_invalid_mode():
 
     with pytest.raises(ValueError):
         matches_mode(make_offer(), "otro")
+
+
+def test_area_only_in_description_is_capped_and_gated():
+    offer = make_offer(description="firmware and FPGA projects")
+    result = score_offer(offer, PREFERENCES, KEYWORDS)
+    # 10 (área en descripción) + 5 (tipo desconocido) + 10 (sin ubicación)
+    assert result.score == 25.0
+    assert "Poca relación temática" in result.explanation()
+
+
+def test_technology_in_title_is_worth_more_than_in_description():
+    in_title = make_offer(title="Python Engineer")
+    in_desc = make_offer(title="Engineer", description="We use Python")
+    assert (
+        score_offer(in_title, PREFERENCES, KEYWORDS).score
+        > score_offer(in_desc, PREFERENCES, KEYWORDS).score
+    )
+
+
+def test_excluded_keywords_only_apply_to_title():
+    offer = make_offer(
+        title="Firmware Engineer",
+        description="You will work with senior engineers",
+    )
+    result = score_offer(offer, PREFERENCES, KEYWORDS)
+    assert not result.excluded
+    assert result.score > 0
+
+
+def test_no_topic_caps_score_even_with_perfect_location_and_level():
+    offer = make_offer(
+        title="Junior Prácticas Role",
+        job_type=JobType.INTERNSHIP,
+        work_mode=WorkMode.REMOTE,
+    )
+    result = score_offer(offer, PREFERENCES, KEYWORDS)
+    assert result.score == 40.0
+    assert "Poca relación temática" in result.explanation()

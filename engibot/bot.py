@@ -37,7 +37,7 @@ from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
-from engibot.search import build_sources, load_companies, run_cycle, select_for_user
+from engibot.search import build_sources, load_companies, pending_for_user, prepare_batches
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
 from engibot.profile import extract_profile
 
@@ -313,8 +313,10 @@ def offer_message(offer: JobOffer, preferences: dict, keywords: dict) -> str:
     )[:4000]
 
 
-async def run_search(application: Application) -> tuple[int, int]:
-    """Ejecuta un ciclo completo. Devuelve (nuevas, notificadas)."""
+async def run_search(
+    application: Application,
+) -> tuple[int | None, int, int]:
+    """Ejecuta un ciclo. Devuelve (nuevas o None, enviadas, pendientes)."""
 
     data = application.bot_data
 
@@ -325,21 +327,18 @@ async def run_search(application: Application) -> tuple[int, int]:
         keywords = load_keywords()
         sources = build_sources(load_companies())
 
-        new_offers = await run_cycle(db, sources, preferences, keywords)
+        searched, batches = await prepare_batches(
+            db, sources, preferences, keywords,
+            TELEGRAM_ALLOWED_USER_IDS,
+            MINIMUM_SCORE,
+            MAX_NOTIFICATIONS_PER_CYCLE,
+        )
+
         sent = 0
 
-        for user_id in TELEGRAM_ALLOWED_USER_IDS:
+        for user_id, offers in batches.items():
 
-            mode = db.get_search_mode(
-                user_id, preferences.get("search_mode", "both")
-            )
-
-            selected = select_for_user(
-                new_offers, mode, MINIMUM_SCORE,
-                MAX_NOTIFICATIONS_PER_CYCLE,
-            )
-
-            for offer in selected:
+            for offer in offers:
 
                 try:
                     await application.bot.send_message(
@@ -357,15 +356,26 @@ async def run_search(application: Application) -> tuple[int, int]:
                     )
                     continue
 
-                db.mark_notified(offer.unique_id)
+                db.mark_sent(user_id, offer.unique_id)
                 sent += 1
 
-        logger.info(
-            "Ciclo completado | Nuevas: %d | Notificaciones: %d",
-            len(new_offers), sent,
+        default_mode = preferences.get("search_mode", "both")
+
+        remaining = sum(
+            len(pending_for_user(
+                db, user_id,
+                db.get_search_mode(user_id, default_mode),
+                MINIMUM_SCORE,
+            ))
+            for user_id in TELEGRAM_ALLOWED_USER_IDS
         )
 
-        return len(new_offers), sent
+        logger.info(
+            "Ciclo completado | Nuevas: %s | Enviadas: %d | Pendientes: %d",
+            searched, sent, remaining,
+        )
+
+        return searched, sent, remaining
 
 
 async def search_job(context: ContextTypes.DEFAULT_TYPE):
@@ -405,11 +415,17 @@ async def search_command(
     async def task():
 
         try:
-            new, sent = await run_search(application)
+            new, sent, remaining = await run_search(application)
+            searched = (
+                f"Ofertas nuevas encontradas: {new}"
+                if new is not None
+                else "No hizo falta buscar: tenías ofertas pendientes"
+            )
             text = (
                 "✅ Búsqueda terminada.\n"
-                f"Ofertas nuevas: {new}\n"
-                f"Notificaciones enviadas: {sent}"
+                f"{searched}\n"
+                f"Notificaciones enviadas: {sent}\n"
+                f"Pendientes por ver: {remaining}"
             )
 
         except Exception as error:

@@ -10,6 +10,8 @@ from engibot.search import (
     collect_offers,
     run_cycle,
     select_for_user,
+    prepare_batches,
+    rescore_all,
 )
 from engibot.sources.base import JobSource, SourceError
 
@@ -120,3 +122,73 @@ def test_build_sources_only_enabled():
 def test_build_sources_none_enabled():
     with pytest.raises(PreferencesError):
         build_sources({"greenhouse": [], "lever": []})
+
+
+def _scored(source_id, score, **kwargs):
+    offer = make_offer(source_id, **kwargs)
+    offer.score = score
+    return offer
+
+
+def test_unseen_excludes_sent_and_feedback(db):
+    a, b, c = _scored("1", 90), _scored("2", 80), _scored("3", 75)
+    low = _scored("4", 10)
+    db.save_offers([a, b, c, low])
+    db.mark_sent(1, a.unique_id)
+    db.set_feedback(1, b.unique_id, "saved")
+    ids = [o.source_id for o in db.list_unseen(1, 70)]
+    assert ids == ["3"]
+    assert len(db.list_unseen(2, 70)) == 3
+
+
+def _relevant(source_id):
+    """Oferta que el scoring puntúa con 55 (área en título + prácticas)."""
+
+    return make_offer(source_id, job_type=JobType.INTERNSHIP)
+
+
+def test_prepare_batches_skips_search_when_backlog_is_enough(db):
+    db.save_offers([_relevant(str(i)) for i in range(12)])
+    source = FakeSource([make_offer("new")])
+    searched, batches = asyncio.run(
+        prepare_batches(db, [source], PREFERENCES, KEYWORDS, [1], 50, 10)
+    )
+    assert searched is None
+    assert len(batches[1]) == 10
+    assert db.count_offers() == 12
+
+
+def test_prepare_batches_searches_when_backlog_is_short(db):
+    db.save_offers([_scored(str(i), 90 - i) for i in range(3)])
+    source = FakeSource([make_offer("new", job_type=JobType.INTERNSHIP)])
+    searched, batches = asyncio.run(
+        prepare_batches(db, [source], PREFERENCES, KEYWORDS, [1], 0, 10)
+    )
+    assert searched == 1
+    assert len(batches[1]) == 4
+
+
+def test_backlog_drains_across_cycles(db):
+    db.save_offers([_relevant(str(i)) for i in range(15)])
+    source = FakeSource([])
+    _, first = asyncio.run(
+        prepare_batches(db, [source], PREFERENCES, KEYWORDS, [1], 50, 10)
+    )
+    for offer in first[1]:
+        db.mark_sent(1, offer.unique_id)
+    _, second = asyncio.run(
+        prepare_batches(db, [source], PREFERENCES, KEYWORDS, [1], 50, 10)
+    )
+    assert len(first[1]) == 10
+    assert len(second[1]) == 5
+    assert not {o.unique_id for o in first[1]} & {
+        o.unique_id for o in second[1]
+    }
+
+def test_rescore_all_updates_stored_scores(db):
+    offer = _scored("1", 99, title="Accountant", job_type=JobType.FULL_TIME)
+    db.save_offer(offer)
+    changed = rescore_all(db, PREFERENCES, KEYWORDS)
+    assert changed == 1
+    assert db.get_offer(offer.unique_id).score < 99
+    assert rescore_all(db, PREFERENCES, KEYWORDS) == 0

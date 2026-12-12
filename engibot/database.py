@@ -54,6 +54,15 @@ CREATE TABLE IF NOT EXISTS feedback (
         ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS notifications (
+    user_id  INTEGER NOT NULL,
+    offer_id TEXT NOT NULL,
+    sent_at  TEXT NOT NULL,
+    PRIMARY KEY (user_id, offer_id),
+    FOREIGN KEY (offer_id) REFERENCES offers (unique_id)
+        ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id     INTEGER PRIMARY KEY,
     search_mode TEXT NOT NULL
@@ -264,6 +273,34 @@ class Database:
         return self._conn.execute(
             "SELECT COUNT(*) FROM offers"
         ).fetchone()[0]
+
+
+    def list_unseen(self, user_id: int, min_score: float) -> list[JobOffer]:
+        """Ofertas no enviadas a este usuario y sin feedback suyo."""
+
+        rows = self._conn.execute(
+            "SELECT o.* FROM offers o "
+            "WHERE o.score >= ? "
+            "AND NOT EXISTS (SELECT 1 FROM notifications n "
+            "WHERE n.offer_id = o.unique_id AND n.user_id = ?) "
+            "AND NOT EXISTS (SELECT 1 FROM feedback f "
+            "WHERE f.offer_id = o.unique_id AND f.user_id = ?) "
+            "ORDER BY o.score DESC, o.discovered_at DESC",
+            (min_score, user_id, user_id),
+        ).fetchall()
+
+        return [self._row_to_offer(row) for row in rows]
+
+
+    def mark_sent(self, user_id: int, offer_id: str):
+        """Registra que una oferta se ha enviado a un usuario."""
+
+        self._conn.execute(
+            "INSERT OR IGNORE INTO notifications "
+            "(user_id, offer_id, sent_at) VALUES (?, ?, ?)",
+            (user_id, offer_id, _now()),
+        )
+        self._conn.commit()
 
 
     # ----------------------------------------------

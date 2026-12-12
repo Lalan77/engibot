@@ -142,3 +142,78 @@ def select_for_user(
     candidates.sort(key=lambda offer: offer.score, reverse=True)
 
     return candidates[:max_items]
+
+
+def rescore_all(
+    db: Database, preferences: dict, keywords: dict
+) -> int:
+    """Recalcula la puntuación de todas las ofertas guardadas.
+
+    Así los cambios de preferencias, palabras clave o scoring se
+    aplican también a las ofertas ya almacenadas. Devuelve cuántas
+    puntuaciones han cambiado.
+    """
+
+    changed = 0
+
+    for offer in db.list_offers(limit=10**9):
+
+        score = score_offer(offer, preferences, keywords).score
+
+        if offer.score != score:
+            db.update_score(offer.unique_id, score)
+            changed += 1
+
+    return changed
+
+def pending_for_user(
+    db: Database,
+    user_id: int,
+    mode: str,
+    min_score: float,
+) -> list[JobOffer]:
+    """Ofertas guardadas que el usuario aún no ha visto.
+
+    Excluye las ya enviadas, las que ya tienen feedback del usuario
+    y las que no encajan con su modo. Mejor puntuación primero.
+    """
+
+    return select_for_user(
+        db.list_unseen(user_id, min_score), mode, min_score, 10**9
+    )
+
+
+async def prepare_batches(
+    db: Database,
+    sources: list[JobSource],
+    preferences: dict,
+    keywords: dict,
+    user_ids,
+    min_score: float,
+    batch_size: int,
+) -> tuple[int | None, dict[int, list[JobOffer]]]:
+    """Decide qué enviar a cada usuario.
+
+    Solo busca ofertas nuevas si a algún usuario le quedan menos de
+    batch_size pendientes. Devuelve (nuevas o None si no se buscó,
+    lote por usuario).
+    """
+
+    rescore_all(db, preferences, keywords)
+
+    default_mode = preferences.get("search_mode", "both")
+
+    def pending(user_id: int) -> list[JobOffer]:
+        mode = db.get_search_mode(user_id, default_mode)
+        return pending_for_user(db, user_id, mode, min_score)
+
+    searched = None
+
+    if any(len(pending(user)) < batch_size for user in user_ids):
+        searched = len(
+            await run_cycle(db, sources, preferences, keywords)
+        )
+
+    return searched, {
+        user: pending(user)[:batch_size] for user in user_ids
+    }

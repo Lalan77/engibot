@@ -9,18 +9,30 @@ from engibot.models import SEARCH_MODES, JobOffer, JobType, WorkMode
 # PESOS DE LA PUNTUACIÓN (suman 100)
 # ==================================================
 
-WEIGHT_AREAS = 30
-WEIGHT_TECHNOLOGIES = 25
+WEIGHT_AREAS = 35
+WEIGHT_TECHNOLOGIES = 20
 WEIGHT_JOB_TYPE = 10
 WEIGHT_LEVEL_KEYWORDS = 10
 WEIGHT_LOCATION = 25
 
-AREAS_FOR_FULL_SCORE = 2
-TECHNOLOGIES_FOR_FULL_SCORE = 3
+# Un área solo en la descripción suele ser texto genérico de la
+# empresa: aporta poco y con tope.
+WEIGHT_AREAS_DESCRIPTION_ONLY = 10
+AREAS_DESCRIPTION_POINTS_EACH = 5
+
+# Tecnologías: en el título valen más que las de la descripción,
+# que suelen ser listas genéricas de la empresa.
+TECH_POINTS_TITLE = 10
+TECH_POINTS_DESCRIPTION = 3
 
 # Tecnologías de hasta este tamaño se buscan respetando mayúsculas
 # para evitar falsos positivos ("can", "pic", "arm", "c"...).
 CASE_SENSITIVE_MAX_LENGTH = 3
+
+# Puerta de relevancia temática: ubicación, tipo y nivel no pueden
+# compensar que la oferta no tenga relación con tus áreas/tecnologías.
+MIN_TOPIC_POINTS = 15
+MAX_SCORE_WITHOUT_TOPIC = 40
 
 
 # ==================================================
@@ -96,20 +108,21 @@ def score_offer(
     title = offer.title
     full_text = f"{offer.title}\n{offer.description}"
 
-    # --- Exclusiones ---------------------------------
+    # --- Exclusiones (solo en el título) -------------
     excluded = matching_terms(
-        full_text, keywords.get("excluded_keywords", [])
+        title, keywords.get("excluded_keywords", [])
     )
 
     if excluded:
         result.excluded = True
         result.reasons.append(
-            "Descartada por palabras excluidas: "
+            "Descartada por palabras excluidas en el título: "
             + ", ".join(excluded)
         )
         return result
 
     total = 0.0
+    topic_points = 0.0
 
     # --- Áreas de interés ----------------------------
     areas = matching_terms(
@@ -121,27 +134,36 @@ def score_offer(
 
     if in_title:
         total += WEIGHT_AREAS
+        topic_points += WEIGHT_AREAS
         result.reasons.append(
             f"Área de interés en el título: {', '.join(in_title)}"
         )
     elif areas:
-        total += WEIGHT_AREAS * min(
-            len(areas), AREAS_FOR_FULL_SCORE
-        ) / AREAS_FOR_FULL_SCORE
+        points = min(
+            len(areas) * AREAS_DESCRIPTION_POINTS_EACH,
+            WEIGHT_AREAS_DESCRIPTION_ONLY,
+        )
+        total += points
+        topic_points += points
         result.reasons.append(
-            f"Áreas de interés: {', '.join(areas)}"
+            f"Áreas mencionadas en la descripción: {', '.join(areas)}"
         )
 
     # --- Tecnologías ---------------------------------
+    tech_terms = keywords.get("preferred_technologies", [])
     searchable = f"{full_text}\n" + "\n".join(offer.technologies)
-    technologies = matching_terms(
-        searchable, keywords.get("preferred_technologies", [])
-    )
+    technologies = matching_terms(searchable, tech_terms)
+    tech_in_title = matching_terms(title, tech_terms)
 
     if technologies:
-        total += WEIGHT_TECHNOLOGIES * min(
-            len(technologies), TECHNOLOGIES_FOR_FULL_SCORE
-        ) / TECHNOLOGIES_FOR_FULL_SCORE
+        in_description_only = len(technologies) - len(tech_in_title)
+        points = min(
+            WEIGHT_TECHNOLOGIES,
+            TECH_POINTS_TITLE * len(tech_in_title)
+            + TECH_POINTS_DESCRIPTION * in_description_only,
+        )
+        total += points
+        topic_points += points
         result.reasons.append(
             f"Tecnologías coincidentes: {', '.join(technologies)}"
         )
@@ -158,13 +180,13 @@ def score_offer(
         total += WEIGHT_JOB_TYPE / 2
 
     level = matching_terms(
-        full_text, keywords.get("preferred_keywords", [])
+        title, keywords.get("preferred_keywords", [])
     )
 
     if level:
         total += WEIGHT_LEVEL_KEYWORDS
         result.reasons.append(
-            f"Nivel/tipo indicado: {', '.join(level)}"
+            f"Nivel/tipo en el título: {', '.join(level)}"
         )
 
     # --- Ubicación y modalidad -----------------------
@@ -175,6 +197,13 @@ def score_offer(
 
     if location_reason:
         result.reasons.append(location_reason)
+
+    # --- Puerta de relevancia temática ---------------
+    if topic_points < MIN_TOPIC_POINTS:
+        total = min(total, MAX_SCORE_WITHOUT_TOPIC)
+        result.reasons.append(
+            "Poca relación temática con tu perfil."
+        )
 
     result.score = round(min(total, 100.0), 1)
 
