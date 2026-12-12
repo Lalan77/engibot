@@ -10,6 +10,14 @@ CATALOG_FILE = RESOURCE_DIR / "catalog.json"
 
 LEVEL_PATTERN = r"\b([ABC][12])\b"
 
+# "Nativo" equivale al nivel máximo posible (más allá de C2).
+NATIVE_TERMS = ["nativo", "nativa", "native", "lengua materna", "mother tongue"]
+NATIVE_LEVEL = "native"
+
+# El nivel de un idioma se busca solo hasta el siguiente separador,
+# para no atribuirle el nivel del idioma que viene después.
+LEVEL_SEPARATORS = "|\n,;.·•/"
+
 STUDENT_TERMS = [
     "estudiante", "student", "grado en", "bachelor", "degree",
     "máster en", "master in",
@@ -57,8 +65,11 @@ class ProfessionalProfile:
     def summary(self) -> str:
         """Resumen legible para el usuario."""
 
+        def label(level: str) -> str:
+            return "nativo" if level == NATIVE_LEVEL else level
+
         languages = ", ".join(
-            f"{code}{' ' + level if level else ''}"
+            f"{code} {label(level)}".strip()
             for code, level in self.languages.items()
         ) or "no detectados"
 
@@ -89,8 +100,29 @@ def load_catalog() -> dict:
     return load_json(CATALOG_FILE)
 
 
+def cut_at_next_language(window: str, catalog: dict) -> str:
+    """Corta el texto donde empieza el nombre de otro idioma."""
+
+    normalized = normalize(window)
+    cut = len(window)
+
+    for names in catalog["languages"].values():
+
+        for name in names:
+
+            match = re.search(
+                r"(?<!\w)" + re.escape(normalize(name)) + r"(?!\w)",
+                normalized,
+            )
+
+            if match:
+                cut = min(cut, match.start())
+
+    return window[:cut]
+
+
 def detect_languages(text: str, catalog: dict) -> dict[str, str]:
-    """Detecta idiomas y, si aparece cerca, su nivel MCER."""
+    """Detecta idiomas y su nivel (MCER o nativo)."""
 
     found: dict[str, str] = {}
     normalized = normalize(text)
@@ -108,8 +140,17 @@ def detect_languages(text: str, catalog: dict) -> dict[str, str]:
                 continue
 
             window = text[match.end(): match.end() + 40]
-            level = re.search(LEVEL_PATTERN, window)
 
+            for separator in LEVEL_SEPARATORS:
+                window = window.split(separator)[0]
+
+            window = cut_at_next_language(window, catalog)
+
+            if matching_terms(window, NATIVE_TERMS):
+                found[code] = NATIVE_LEVEL
+                break
+
+            level = re.search(LEVEL_PATTERN, window)
             found[code] = level.group(1) if level else ""
             break
 

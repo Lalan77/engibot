@@ -100,3 +100,28 @@ def test_keywords_include_area_synonyms():
     assert "embedded systems" in keywords["preferred_areas"]
     assert "firmware" in keywords["preferred_areas"]
     assert "embedded" in keywords["preferred_areas"]
+
+def test_language_level_is_not_taken_from_the_next_language():
+    profile = extract_profile("Español: nativo | Inglés: B1 | Vehículo propio.")
+    assert profile.languages["es"] == "native"
+    assert profile.languages["en"] == "B1"
+
+
+def test_language_levels_in_other_formats():
+    profile = extract_profile("Inglés (B2), Francés A1\nAlemán\nItalian: native")
+    assert profile.languages["en"] == "B2"
+    assert profile.languages["fr"] == "A1"
+    assert profile.languages["de"] == ""
+    assert profile.languages["it"] == "native"
+
+
+def test_summary_shows_native_in_spanish():
+    profile = extract_profile("Español: nativo | Inglés: B2")
+    assert "es nativo" in profile.summary()
+    assert "en B2" in profile.summary()
+
+
+def test_language_without_separator_between_languages():
+    profile = extract_profile("Inglés B2 Español nativo")
+    assert profile.languages["en"] == "B2"
+    assert profile.languages["es"] == "native"
