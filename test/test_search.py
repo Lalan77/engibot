@@ -245,3 +245,36 @@ def test_count_pending_uses_user_profile(db):
     assert count_pending(db, [1], PREFERENCES, KEYWORDS, 50) == 0
     db.save_profile(1, ROBOTICS_PROFILE)
     assert count_pending(db, [1], PREFERENCES, KEYWORDS, 50) == 1
+
+
+def test_profile_sets_default_mode_and_job_types(db):
+    from engibot.search import preferences_for_user
+
+    assert preferences_for_user(db, 1, PREFERENCES) is PREFERENCES
+    profile = dict(ROBOTICS_PROFILE, seeking=["internship"],
+                   location_hint="Madrid, España")
+    db.save_profile(1, profile)
+    prefs = preferences_for_user(db, 1, PREFERENCES)
+    assert prefs["search_mode"] == "internships"
+    assert prefs["preferred_job_types"] == ["internship"]
+    assert prefs["locations"] == ["Madrid"]
+
+
+def test_user_mode_from_profile_filters_jobs_but_explicit_mode_wins(db):
+    intern = make_offer("1", "Robotics Intern", job_type=JobType.INTERNSHIP)
+    job = make_offer("2", "Robotics Engineer", job_type=JobType.FULL_TIME)
+    db.save_offers([intern, job])
+    db.save_profile(1, dict(ROBOTICS_PROFILE, seeking=["internship"]))
+
+    _, batches = asyncio.run(
+        prepare_batches(db, [FakeSource([])], PREFERENCES, KEYWORDS,
+                        [1], 30, 10)
+    )
+    assert [o.source_id for o in batches[1]] == ["1"]
+
+    db.set_search_mode(1, "both")
+    _, batches = asyncio.run(
+        prepare_batches(db, [FakeSource([])], PREFERENCES, KEYWORDS,
+                        [1], 30, 10)
+    )
+    assert {o.source_id for o in batches[1]} == {"1", "2"}

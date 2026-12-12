@@ -10,6 +10,7 @@ from engibot.models import SEARCH_MODES, JobOffer, JobType, WorkMode
 # ==================================================
 
 WEIGHT_AREAS = 35
+WEIGHT_AREAS_SECONDARY = 20
 WEIGHT_TECHNOLOGIES = 20
 WEIGHT_JOB_TYPE = 10
 WEIGHT_LEVEL_KEYWORDS = 10
@@ -133,8 +134,13 @@ def score_offer(
     )
 
     if in_title:
-        total += WEIGHT_AREAS
-        topic_points += WEIGHT_AREAS
+        # Si el perfil distingue áreas principales, una coincidencia solo
+        # con un área secundaria vale menos.
+        focus = keywords.get("focus_areas")
+        is_focus = not focus or bool(matching_terms(title, focus))
+        points = WEIGHT_AREAS if is_focus else WEIGHT_AREAS_SECONDARY
+        total += points
+        topic_points += points
         result.reasons.append(
             f"Área de interés en el título: {', '.join(in_title)}"
         )

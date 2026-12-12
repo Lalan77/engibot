@@ -8,7 +8,7 @@ from engibot.scoring import matches_mode, score_offer
 from engibot.sources.base import JobSource
 from engibot.sources.greenhouse import GreenhouseSource
 from engibot.sources.lever import LeverSource
-from engibot.profile import ProfessionalProfile, profile_to_keywords
+from engibot.profile import ProfessionalProfile, profile_to_keywords, profile_to_preferences
 
 
 logger = logging.getLogger(__name__)
@@ -157,6 +157,21 @@ def keywords_for_user(
     return profile_to_keywords(ProfessionalProfile.from_dict(data))
 
 
+def preferences_for_user(
+    db: Database, user_id: int, default_preferences: dict
+) -> dict:
+    """Preferencias del usuario: las del CV sobre las por defecto."""
+
+    data = db.get_profile(user_id)
+
+    if not data:
+        return default_preferences
+
+    return profile_to_preferences(
+        ProfessionalProfile.from_dict(data), default_preferences
+    )
+
+
 def pending_for_user(
     db: Database,
     user_id: int,
@@ -189,17 +204,21 @@ def count_pending(
 ) -> int:
     """Total de ofertas pendientes entre los usuarios indicados."""
 
-    default_mode = preferences.get("search_mode", "both")
+    total = 0
 
-    return sum(
-        len(pending_for_user(
-            db, user_id,
-            db.get_search_mode(user_id, default_mode),
-            min_score, preferences,
+    for user_id in user_ids:
+
+        user_prefs = preferences_for_user(db, user_id, preferences)
+        mode = db.get_search_mode(
+            user_id, user_prefs.get("search_mode", "both")
+        )
+
+        total += len(pending_for_user(
+            db, user_id, mode, min_score, user_prefs,
             keywords_for_user(db, user_id, default_keywords),
         ))
-        for user_id in user_ids
-    )
+
+    return total
 
 
 async def prepare_batches(
@@ -222,11 +241,18 @@ async def prepare_batches(
     user_keywords = {
         user: keywords_for_user(db, user, keywords) for user in user_ids
     }
+    user_preferences = {
+        user: preferences_for_user(db, user, preferences)
+        for user in user_ids
+    }
 
     def pending(user_id: int) -> list[JobOffer]:
-        mode = db.get_search_mode(user_id, default_mode)
+        user_prefs = user_preferences[user_id]
+        mode = db.get_search_mode(
+            user_id, user_prefs.get("search_mode", "both")
+        )
         return pending_for_user(
-            db, user_id, mode, min_score, preferences,
+            db, user_id, mode, min_score, user_prefs,
             user_keywords[user_id],
         )
 

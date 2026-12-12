@@ -37,7 +37,7 @@ from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
-from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches
+from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches, preferences_for_user
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
 from engibot.profile import ProfessionalProfile, extract_profile
 
@@ -346,7 +346,7 @@ async def run_search(
                 try:
                     await application.bot.send_message(
                         chat_id=user_id,
-                        text=offer_message(offer, preferences, keywords_for_user(db, user_id, keywords),),
+                        text=offer_message(offer, preferences_for_user(db, user_id, preferences), keywords_for_user(db, user_id, keywords),),
                         reply_markup=offer_keyboard(offer),
                         link_preview_options=LinkPreviewOptions(
                             is_disabled=True

@@ -182,3 +182,11 @@ def test_no_topic_caps_score_even_with_perfect_location_and_level():
     result = score_offer(offer, PREFERENCES, KEYWORDS)
     assert result.score == 40.0
     assert "Poca relación temática" in result.explanation()
+
+def test_secondary_area_in_title_is_worth_less_than_focus_area():
+    keywords = dict(KEYWORDS, focus_areas=["FPGA"])
+    focus = score_offer(make_offer(title="FPGA Engineer"), PREFERENCES, keywords)
+    secondary = score_offer(
+        make_offer(title="Firmware Engineer"), PREFERENCES, keywords
+    )
+    assert focus.score - secondary.score == 15.0

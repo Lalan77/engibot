@@ -24,7 +24,7 @@
         "software development": ["desarrollo de software", "software development", "backend", "frontend", "full stack", "fullstack"],
         "data / AI": ["machine learning", "inteligencia artificial", "artificial intelligence", "data science", "ciencia de datos"],
         "cybersecurity": ["ciberseguridad", "cybersecurity", "seguridad informática"],
-        "networks": ["redes", "networking", "telecomunicaciones", "telecommunications"]
+        "networks": ["networking", "redes de comunicaciones", "redes de computadores", "telecomunicaciones", "telecommunications"]
     },
     "languages": {
         "es": ["español", "castellano", "spanish"],
@@ -33,5 +33,14 @@
         "de": ["alemán", "aleman", "german"],
         "pt": ["portugués", "portugues", "portuguese"],
         "it": ["italiano", "italian"]
+    },
+    "sections": {
+        "profile": ["perfil profesional", "perfil", "resumen", "resumen profesional", "objetivo", "objetivo profesional", "sobre mi", "about me", "summary", "profile", "professional summary"],
+        "education": ["formacion academica", "formacion", "educacion", "estudios", "education", "academic background"],
+        "skills": ["competencias tecnicas", "competencias", "habilidades", "habilidades tecnicas", "conocimientos", "skills", "technical skills", "tecnologias"],
+        "projects": ["proyectos academicos", "proyectos", "projects", "academic projects", "proyectos personales"],
+        "experience": ["experiencia profesional", "experiencia laboral", "experiencia", "work experience", "experience", "professional experience"],
+        "languages": ["idiomas y otros datos", "idiomas", "languages", "otros datos"],
+        "certifications": ["certificaciones", "cursos", "certificados", "certifications", "courses", "cursos y certificaciones"]
     }
 }
