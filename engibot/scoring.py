@@ -32,6 +32,11 @@ CASE_SENSITIVE_MAX_LENGTH = 3
 
 LOCATION_MISMATCH = "Ubicación fuera de tus preferencias"
 
+# Una oferta remota da casi todos los puntos de ubicación (no el máximo:
+# ese es para tu ciudad). Las fuentes actuales tienen pocas ofertas en
+# España, así que el trabajo remoto compensa esa limitación.
+REMOTE_LOCATION_FACTOR = 0.8
+
 # Tecnologías que la oferta pide y no figuran en tu perfil: restan poco
 # (son una señal, no un veto) y con tope.
 MISSING_TECH_PENALTY_EACH = 2
@@ -324,7 +329,7 @@ def score_location(
         return 0.0, f"Modalidad no deseada: {offer.work_mode.value}"
 
     if offer.work_mode == WorkMode.REMOTE:
-        return WEIGHT_LOCATION, "Trabajo remoto"
+        return WEIGHT_LOCATION * REMOTE_LOCATION_FACTOR, "Trabajo remoto"
 
     location = normalize(offer.location)
 

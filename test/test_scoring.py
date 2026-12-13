@@ -299,3 +299,21 @@ def test_confidence_does_not_change_the_score():
     )
     assert short.score == long.score
     assert short.confidence < long.confidence
+
+def test_remote_gives_most_location_points_and_city_gives_the_maximum():
+    base = dict(title="Firmware Intern", job_type=JobType.INTERNSHIP)
+    city = score_offer(
+        make_offer(work_mode=WorkMode.HYBRID, location="Madrid", **base),
+        PREFERENCES, KEYWORDS,
+    )
+    remote = score_offer(
+        make_offer(work_mode=WorkMode.REMOTE, location="Remote - US", **base),
+        PREFERENCES, KEYWORDS,
+    )
+    other = score_offer(
+        make_offer(work_mode=WorkMode.HYBRID, location="Zurich", **base),
+        PREFERENCES, KEYWORDS,
+    )
+    assert city.score - remote.score == 5.0
+    assert remote.score - other.score == 20.0
+    assert "Trabajo remoto" in remote.explanation()
