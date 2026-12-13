@@ -394,6 +394,67 @@ class Database:
             for row in rows
         ]
 
+    def export_rows(self, user_id: int) -> list[dict]:
+        """Ofertas con feedback del usuario, listas para mostrar o exportar."""
+
+        rows = self._conn.execute(
+            """
+            SELECT o.title, o.company, o.location, o.job_type, o.work_mode,
+                   o.source, o.url, o.score, o.published_at,
+                   o.discovered_at, f.state, f.reason,
+                   f.updated_at AS feedback_at, n.sent_at
+            FROM offers o
+            JOIN feedback f ON f.offer_id = o.unique_id
+            LEFT JOIN notifications n
+                   ON n.offer_id = o.unique_id AND n.user_id = f.user_id
+            WHERE f.user_id = ?
+            ORDER BY f.updated_at DESC
+            """,
+            (user_id,),
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
+    def user_stats(self, user_id: int) -> dict:
+        """Estadísticas de un usuario: feedback, motivos y notas medias."""
+
+        def one(query: str) -> int:
+            return self._conn.execute(query, (user_id,)).fetchone()[0]
+
+        states = {
+            row["state"]: row["n"]
+            for row in self._conn.execute(
+                "SELECT state, COUNT(*) AS n FROM feedback "
+                "WHERE user_id = ? GROUP BY state", (user_id,)
+            )
+        }
+        reasons = {
+            row["reason"] or "none": row["n"]
+            for row in self._conn.execute(
+                "SELECT reason, COUNT(*) AS n FROM feedback "
+                "WHERE user_id = ? AND state = 'discarded' "
+                "GROUP BY reason", (user_id,)
+            )
+        }
+        average = {
+            row["state"]: row["avg"]
+            for row in self._conn.execute(
+                "SELECT f.state, AVG(o.score) AS avg FROM feedback f "
+                "JOIN offers o ON o.unique_id = f.offer_id "
+                "WHERE f.user_id = ? AND o.score IS NOT NULL "
+                "GROUP BY f.state", (user_id,)
+            )
+        }
+
+        return {
+            "notified": one(
+                "SELECT COUNT(*) FROM notifications WHERE user_id = ?"
+            ),
+            "states": states,
+            "reasons": reasons,
+            "average_score": average,
+        }
 
 
 

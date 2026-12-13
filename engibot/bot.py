@@ -35,6 +35,7 @@ from engibot.config import (
 
 from engibot.database import Database
 from engibot.models import JobOffer
+from engibot.export import rows_to_csv
 from engibot.preferences import load_keywords, load_preferences
 from engibot.learning import (
     REASONS,
@@ -43,7 +44,7 @@ from engibot.learning import (
     learn_user_model,
 )
 from engibot.scoring import score_offer
-from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches, preferences_for_user
+from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches, preferences_for_user, pending_for_user
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
 from engibot.profile import (
     ProfessionalProfile,
@@ -170,7 +171,11 @@ async def help_command(
         "/reset - Reiniciar el bot\n"
         "/perfil - Ver mi perfil\n"
         "/cuestionario - Ajustar tipo de oferta, áreas y ciudad\n"
-        "/aprendizaje - Ver lo que he aprendido de tu feedback\n\n"
+        "/aprendizaje - Ver lo que he aprendido de tu feedback\n"
+        "/ofertas - Ver las mejores ofertas pendientes\n"
+        "/candidaturas - Ver tus candidaturas\n"
+        "/estadisticas - Ver tus estadísticas\n"
+        "/exportar - Descargar tus ofertas en CSV\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -190,6 +195,15 @@ async def status(
 
     stats = context.application.bot_data["db"].stats()
 
+
+    jobs = context.application.job_queue.get_jobs_by_name(
+        "busqueda_periodica"
+    )
+    next_run = (
+        jobs[0].next_t.astimezone().strftime("%d/%m %H:%M")
+        if jobs and jobs[0].next_t else "no programada"
+    )
+
     sources = ", ".join(
         f"{name}: {count}"
         for name, count in stats["offers_by_source"].items()
@@ -201,7 +215,9 @@ async def status(
         "Telegram: Conectado ✅\n"
         "Base de datos: Conectada ✅\n"
         "Fuentes de empleo: Greenhouse, Lever\n"
-        f"Búsqueda autónoma: Activa ✅ (cada {SEARCH_INTERVAL_HOURS} h)\n\n"
+        f"Búsqueda autónoma: Activa ✅ (cada {SEARCH_INTERVAL_HOURS} h, "
+        "contadas desde que arrancó el bot)\n"
+        f"Próxima búsqueda automática: {next_run}\n\n"
         f"Ofertas almacenadas: {stats['offers']} ({sources})\n"
         f"Búsquedas realizadas: {stats['runs']} "
         f"(errores: {stats['errors']})\n\n"
@@ -567,6 +583,164 @@ async def learning_command(
     model = learn_user_model(db, update.effective_user.id, load_catalog())
 
     await update.effective_message.reply_text(describe_model(model))
+
+# ==================================================
+# SEGUIMIENTO: /candidaturas /ofertas /estadisticas /exportar
+# ==================================================
+
+REASON_NAMES = {
+    "location": "ubicación", "topic": "tema", "company": "empresa",
+    "level": "nivel", "none": "sin motivo",
+}
+
+
+async def applications_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Lista las candidaturas registradas."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    rows = [
+        r for r in db.export_rows(update.effective_user.id)
+        if r["state"] == "applied"
+    ]
+
+    if not rows:
+        await update.effective_message.reply_text(
+            "No tienes candidaturas registradas. Pulsa 📨 Candidatura "
+            "en una oferta cuando te presentes."
+        )
+        return
+
+    lines = [
+        f"• {r['title']} — {r['company'] or 'empresa no indicada'}\n"
+        f"  {r['feedback_at'][:10]} | {r['url']}"
+        for r in rows
+    ]
+
+    await update.effective_message.reply_text(
+        f"📨 CANDIDATURAS ({len(rows)})\n\n" + "\n".join(lines)[:3900],
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
+async def offers_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra las mejores ofertas pendientes sin gastar una búsqueda."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    user_id = update.effective_user.id
+    preferences = preferences_for_user(db, user_id, load_preferences())
+    keywords = keywords_for_user(db, user_id, load_keywords())
+    mode = db.get_search_mode(
+        user_id, preferences.get("search_mode", "both")
+    )
+
+    pending = pending_for_user(
+        db, user_id, mode, MINIMUM_SCORE, preferences, keywords
+    )
+
+    if not pending:
+        await update.effective_message.reply_text(
+            "No hay ofertas pendientes por encima de tu puntuación "
+            f"mínima ({MINIMUM_SCORE}). Prueba con /buscar."
+        )
+        return
+
+    lines = [
+        f"• {o.score:.0f} | {o.title} — {o.company or 'empresa no indicada'} "
+        f"({o.location or 'sin ubicación'})\n  {o.url}"
+        for o in pending[:5]
+    ]
+
+    await update.effective_message.reply_text(
+        f"📋 MEJORES OFERTAS PENDIENTES (5 de {len(pending)})\n\n"
+        + "\n".join(lines)
+        + "\n\nSe te enviarán con botones en la próxima búsqueda "
+        "(o con /buscar).",
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
+
+
+async def stats_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Estadísticas personales de uso."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    user_id = update.effective_user.id
+    stats = db.user_stats(user_id)
+    states = stats["states"]
+    average = stats["average_score"]
+
+    preferences = preferences_for_user(db, user_id, load_preferences())
+    pending = count_pending(
+        db, [user_id], preferences, load_keywords(), MINIMUM_SCORE
+    )
+
+    def mean(state: str) -> str:
+        return f"{average[state]:.0f}" if state in average else "-"
+
+    reasons = ", ".join(
+        f"{REASON_NAMES.get(reason, reason)} {count}"
+        for reason, count in sorted(
+            stats["reasons"].items(), key=lambda item: -item[1]
+        )
+    ) or "ninguno todavía"
+
+    await update.effective_message.reply_text(
+        "📈 TUS ESTADÍSTICAS\n\n"
+        f"Ofertas que te he enviado: {stats['notified']}\n"
+        f"Pendientes por ver: {pending}\n\n"
+        f"⭐ Guardadas: {states.get('saved', 0)}\n"
+        f"📨 Candidaturas: {states.get('applied', 0)}\n"
+        f"🚫 Descartadas: {states.get('discarded', 0)}\n"
+        f"Motivos de descarte: {reasons}\n\n"
+        "Nota media — guardadas: "
+        f"{mean('saved')} | candidaturas: {mean('applied')} | "
+        f"descartadas: {mean('discarded')}\n\n"
+        "Para ver lo que he aprendido de ti: /aprendizaje."
+    )
+
+
+async def export_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Envía un CSV con tus ofertas guardadas, descartadas y postuladas."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    rows = db.export_rows(update.effective_user.id)
+
+    if not rows:
+        await update.effective_message.reply_text(
+            "Todavía no hay nada que exportar: guarda, descarta o "
+            "marca alguna oferta."
+        )
+        return
+
+    await update.effective_message.reply_document(
+        document=rows_to_csv(rows),
+        filename="engibot_ofertas.csv",
+        caption=f"📤 {len(rows)} ofertas con tu feedback.",
+    )
+
 
 
 # ==================================================
@@ -963,6 +1137,10 @@ async def post_init(application: Application):
         BotCommand("perfil", "Ver mi perfil"),
         BotCommand("cuestionario", "Ajustar mis preferencias"),
         BotCommand("aprendizaje", "Lo que he aprendido de ti"),
+        BotCommand("ofertas", "Mejores ofertas pendientes"),
+        BotCommand("candidaturas", "Mis candidaturas"),
+        BotCommand("estadisticas", "Mis estadísticas"),
+        BotCommand("exportar", "Exportar a CSV"),
 
     ]
 
@@ -1024,7 +1202,7 @@ def create_application() -> Application:
     application.job_queue.run_repeating(
         search_job,
         interval=SEARCH_INTERVAL_HOURS * 3600,
-        first=30,
+        first=SEARCH_INTERVAL_HOURS * 3600,
         name="busqueda_periodica",
     )
 
@@ -1091,6 +1269,22 @@ def create_application() -> Application:
 
     application.add_handler(
         CommandHandler("aprendizaje", learning_command)
+    )
+
+    application.add_handler(
+        CommandHandler("candidaturas", applications_command)
+    )
+
+    application.add_handler(
+        CommandHandler("ofertas", offers_command)
+    )
+
+    application.add_handler(
+        CommandHandler("estadisticas", stats_command)
+    )
+
+    application.add_handler(
+        CommandHandler("exportar", export_command)
     )
 
     application.add_handler(
