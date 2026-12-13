@@ -14,6 +14,16 @@
             "name": "Atoms",
             "board_token": "atoms",
             "enabled": true
+        },
+        {
+            "name": "Fever",
+            "board_token": "feverup",
+            "enabled": true
+        },
+        {
+            "name": "Wallapop",
+            "board_token": "wallapop",
+            "enabled": true
         }
     ],
     "lever": [
@@ -38,6 +48,12 @@
         {
             "name": "E-Space",
             "site": "espace",
+            "region": "global",
+            "enabled": true
+        },
+        {
+            "name": "Jobandtalent",
+            "site": "jobandtalent",
             "region": "global",
             "enabled": true
         }
