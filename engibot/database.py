@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS feedback (
     state      TEXT NOT NULL
                CHECK (state IN ('saved', 'discarded', 'applied')),
     updated_at TEXT NOT NULL,
+    reason     TEXT,
     PRIMARY KEY (user_id, offer_id),
     FOREIGN KEY (offer_id) REFERENCES offers (unique_id)
         ON DELETE CASCADE
@@ -128,7 +129,20 @@ class Database:
         self._conn.execute("PRAGMA foreign_keys = ON")
 
         self._conn.executescript(SCHEMA)
+        self._migrate()
         self._conn.commit()
+
+
+    def _migrate(self):
+        """Actualiza bases de datos creadas con versiones anteriores."""
+
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(feedback)")
+        }
+
+        if "reason" not in columns:
+            self._conn.execute("ALTER TABLE feedback ADD COLUMN reason TEXT")
 
 
     def close(self):
@@ -323,7 +337,13 @@ class Database:
     # FEEDBACK
     # ----------------------------------------------
 
-    def set_feedback(self, user_id: int, offer_id: str, state: str):
+    def set_feedback(
+        self,
+        user_id: int,
+        offer_id: str,
+        state: str,
+        reason: str | None = None,
+    ):
         """Registra o actualiza el estado de una oferta para un usuario."""
 
         if state not in FEEDBACK_STATES:
@@ -334,15 +354,47 @@ class Database:
 
         self._conn.execute(
             """
-            INSERT INTO feedback (user_id, offer_id, state, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO feedback (user_id, offer_id, state, updated_at, reason)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (user_id, offer_id)
             DO UPDATE SET state = excluded.state,
-                          updated_at = excluded.updated_at
+                          updated_at = excluded.updated_at,
+                          reason = excluded.reason
             """,
-            (user_id, offer_id, state, _now()),
+            (user_id, offer_id, state, _now(), reason),
         )
         self._conn.commit()
+
+
+    def set_feedback_reason(self, user_id: int, offer_id: str, reason: str):
+        """Guarda el motivo de un feedback ya registrado."""
+
+        self._conn.execute(
+            "UPDATE feedback SET reason = ? "
+            "WHERE user_id = ? AND offer_id = ?",
+            (reason, user_id, offer_id),
+        )
+        self._conn.commit()
+
+
+    def list_feedback(
+        self, user_id: int
+    ) -> list[tuple[JobOffer, str, str | None]]:
+        """Todo el feedback de un usuario: (oferta, estado, motivo)."""
+
+        rows = self._conn.execute(
+            "SELECT o.*, f.state AS fb_state, f.reason AS fb_reason "
+            "FROM offers o JOIN feedback f ON f.offer_id = o.unique_id "
+            "WHERE f.user_id = ? ORDER BY f.updated_at",
+            (user_id,),
+        ).fetchall()
+
+        return [
+            (self._row_to_offer(row), row["fb_state"], row["fb_reason"])
+            for row in rows
+        ]
+
+
 
 
     def get_feedback(self, user_id: int, offer_id: str) -> str | None:

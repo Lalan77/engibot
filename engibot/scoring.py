@@ -59,6 +59,7 @@ class ScoreResult:
     score: float = 0.0
     reasons: list[str] = field(default_factory=list)
     excluded: bool = False
+    gated: bool = False
     confidence: float = 1.0
     missing_data: list[str] = field(default_factory=list)
 
@@ -302,6 +303,7 @@ def score_offer(
     # --- Puerta de relevancia temática ---------------
     if topic_points < MIN_TOPIC_POINTS:
         total = min(total, MAX_SCORE_WITHOUT_TOPIC)
+        result.gated = True
         result.reasons.append(
             "Poca relación temática con tu perfil."
         )

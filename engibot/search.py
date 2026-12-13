@@ -10,7 +10,13 @@ from engibot.scoring import matches_mode, normalize, score_offer
 from engibot.sources.base import JobSource, SourceError
 from engibot.sources.greenhouse import GreenhouseSource
 from engibot.sources.lever import LeverSource
-from engibot.profile import ProfessionalProfile, profile_to_keywords, profile_to_preferences
+from engibot.learning import apply_learning, learn_user_model
+from engibot.profile import (
+    ProfessionalProfile,
+    load_catalog,
+    profile_to_keywords,
+    profile_to_preferences,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -273,9 +279,13 @@ def pending_for_user(
     """
 
     offers = db.list_unseen(user_id)
+    catalog = load_catalog()
+    model = learn_user_model(db, user_id, catalog)
 
     for offer in offers:
-        offer.score = score_offer(offer, preferences, keywords).score
+        result = score_offer(offer, preferences, keywords)
+        apply_learning(result, offer, model, catalog)
+        offer.score = result.score
 
     return select_for_user(offers, mode, min_score, 10**9)
 

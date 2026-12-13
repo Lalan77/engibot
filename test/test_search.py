@@ -386,3 +386,31 @@ def test_sources_run_concurrently_but_limited(db):
     elapsed = time.monotonic() - start
     assert 1 < state["peak"] <= 3
     assert elapsed < 8 * 0.05
+
+def test_feedback_changes_the_order_of_pending_offers(db):
+    from engibot.search import pending_for_user
+
+    liked = [make_offer(str(i), "Python Engineer") for i in range(3)]
+    new_python = make_offer("90", "Python Developer")
+    new_other = JobOffer(
+        source="fake", source_id="91", title="Firmware Developer",
+        company="Other Co", url="https://example.com/91",
+    )
+    db.save_offers(liked + [new_python, new_other])
+    keywords = dict(KEYWORDS, preferred_technologies=["Python", "C"])
+
+    before = {
+        o.source_id: o.score for o in
+        pending_for_user(db, 1, "both", 0, PREFERENCES, keywords)
+        if o.source_id in ("90", "91")
+    }
+
+    for offer in liked:
+        db.set_feedback(1, offer.unique_id, "saved")
+
+    after = {
+        o.source_id: o.score for o in
+        pending_for_user(db, 1, "both", 0, PREFERENCES, keywords)
+    }
+    assert after["90"] > before["90"]
+    assert after["91"] == before["91"]

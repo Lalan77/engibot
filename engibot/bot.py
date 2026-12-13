@@ -36,6 +36,12 @@ from engibot.config import (
 from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import load_keywords, load_preferences
+from engibot.learning import (
+    REASONS,
+    apply_learning,
+    describe_model,
+    learn_user_model,
+)
 from engibot.scoring import score_offer
 from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches, preferences_for_user
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
@@ -163,7 +169,8 @@ async def help_command(
         "/buscar - Lanzar una búsqueda ahora\n"
         "/reset - Reiniciar el bot\n"
         "/perfil - Ver mi perfil\n"
-        "/cuestionario - Ajustar tipo de oferta, áreas y ciudad\n\n"
+        "/cuestionario - Ajustar tipo de oferta, áreas y ciudad\n"
+        "/aprendizaje - Ver lo que he aprendido de tu feedback\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -317,14 +324,23 @@ def offer_keyboard(offer: JobOffer) -> InlineKeyboardMarkup:
     ]])
 
 
-def offer_message(offer: JobOffer, preferences: dict, keywords: dict) -> str:
+def offer_message(
+    offer: JobOffer,
+    preferences: dict,
+    keywords: dict,
+    model=None,
+    catalog: dict | None = None,
+) -> str:
     """Texto de notificación con la explicación."""
 
     result = score_offer(offer, preferences, keywords)
 
+    if model:
+        apply_learning(result, offer, model, catalog or load_catalog())
+
     return (
         f"🔔 NUEVA OPORTUNIDAD\n\n{offer.summary()}\n\n"
-        f"¿Por qué?\n{result.explanation()}"
+        f"¿Por qué? (nota {result.score:g}/100)\n{result.explanation()}"
     )[:4000]
 
 
@@ -351,14 +367,24 @@ async def run_search(
 
         sent = 0
 
+        catalog = load_catalog()
+
         for user_id, offers in batches.items():
+
+            model = learn_user_model(db, user_id, catalog)
 
             for offer in offers:
 
                 try:
                     await application.bot.send_message(
                         chat_id=user_id,
-                        text=offer_message(offer, preferences_for_user(db, user_id, preferences), keywords_for_user(db, user_id, keywords),),
+                        text=offer_message(
+                            offer,
+                            preferences_for_user(db, user_id, preferences),
+                            keywords_for_user(db, user_id, keywords),
+                            model,
+                            catalog,
+                        ),
                         reply_markup=offer_keyboard(offer),
                         link_preview_options=LinkPreviewOptions(
                             is_disabled=True
@@ -468,7 +494,79 @@ async def feedback_callback(
     db.set_feedback(update.effective_user.id, offer_id, state)
 
     await query.answer(FEEDBACK_MESSAGES[state])
+
+    if state == "discarded":
+        # Preguntar el motivo permite aprender qué falla de la oferta.
+        await query.edit_message_reply_markup(
+            reply_markup=reason_keyboard(prefix)
+        )
+        return
+
     await query.edit_message_reply_markup(reply_markup=None)
+
+
+REASON_LABELS = {
+    "l": "📍 Ubicación",
+    "t": "🧩 Tema",
+    "c": "🏢 Empresa",
+    "n": "🎓 Nivel",
+    "x": "Sin motivo",
+}
+
+
+def reason_keyboard(prefix: str) -> InlineKeyboardMarkup:
+    """Botones para indicar por qué se descarta una oferta."""
+
+    buttons = [
+        InlineKeyboardButton(label, callback_data=f"fr:{code}:{prefix}")
+        for code, label in REASON_LABELS.items()
+    ]
+
+    return InlineKeyboardMarkup([buttons[:3], buttons[3:]])
+
+
+async def reason_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Guarda el motivo por el que se descartó una oferta."""
+
+    query = update.callback_query
+
+    if not is_authorized(update):
+        await query.answer()
+        return
+
+    _, code, prefix = query.data.split(":")
+
+    db = context.application.bot_data["db"]
+    offer_id = db.find_offer_id(prefix)
+
+    if offer_id is None or db.get_feedback(
+        update.effective_user.id, offer_id
+    ) != "discarded":
+        await query.answer("Oferta no encontrada.", show_alert=True)
+        return
+
+    db.set_feedback_reason(update.effective_user.id, offer_id, REASONS[code])
+
+    await query.answer("Anotado, lo tendré en cuenta")
+    await query.edit_message_reply_markup(reply_markup=None)
+
+
+async def learning_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Muestra lo que el bot ha aprendido del feedback del usuario."""
+
+    if not await check_access(update):
+        return
+
+    db = context.application.bot_data["db"]
+    model = learn_user_model(db, update.effective_user.id, load_catalog())
+
+    await update.effective_message.reply_text(describe_model(model))
 
 
 # ==================================================
@@ -864,6 +962,8 @@ async def post_init(application: Application):
         BotCommand("reset", "Reiniciar el bot"),
         BotCommand("perfil", "Ver mi perfil"),
         BotCommand("cuestionario", "Ajustar mis preferencias"),
+        BotCommand("aprendizaje", "Lo que he aprendido de ti"),
+
     ]
 
     await application.bot.set_my_commands(commands)
@@ -987,6 +1087,17 @@ def create_application() -> Application:
 
     application.add_handler(
         CommandHandler("perfil", profile_command)
+    )
+
+    application.add_handler(
+        CommandHandler("aprendizaje", learning_command)
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            reason_callback,
+            pattern=r"^fr:[ltcnx]:[0-9a-f]{32}$",
+        )
     )
 
     application.add_handler(
