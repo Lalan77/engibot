@@ -87,6 +87,20 @@ pip install pytest
 python -m pytest -q
 ```
 
+## Probar el bot
+
+**Opción 1: usar el bot ya en marcha (no hace falta ningún token).**
+1. Pide al autor que añada tu ID de Telegram a `TELEGRAM_ALLOWED_USER_IDS` (lo ves escribiendo a `@userinfobot`).
+2. Abre el bot en Telegram, escribe `/start` y envía tu CV en PDF o DOCX.
+3. Confirma el perfil con `/cuestionario` y lanza `/buscar`.
+
+**Opción 2: ejecutarlo en tu ordenador.**
+1. Crea tu propio bot con `@BotFather` y copia su token.
+2. Copia `.env.example` a `.env` y rellena `TELEGRAM_BOT_TOKEN` y `TELEGRAM_ALLOWED_USER_IDS`.
+3. Instala con `pip install -e .` y arranca con `engibot`.
+
+El token no se incluye en el repositorio. Si se comparte un token para la evaluación, debe ser el de un bot de pruebas que se revoque después con `/revoke` en `@BotFather`. No pueden ejecutarse dos instancias con el mismo token a la vez.
+
 ## Privacidad y seguridad
 
 - Acceso restringido a los usuarios de `TELEGRAM_ALLOWED_USER_IDS`, solo en chat privado.
