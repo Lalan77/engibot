@@ -39,7 +39,18 @@ from engibot.preferences import load_keywords, load_preferences
 from engibot.scoring import score_offer
 from engibot.search import build_sources, count_pending, keywords_for_user, load_companies, prepare_batches, preferences_for_user
 from engibot.cv import MAX_CV_BYTES, CVError, extract_text
-from engibot.profile import ProfessionalProfile, extract_profile
+from engibot.profile import (
+    ProfessionalProfile,
+    extract_profile,
+    load_catalog,
+)
+from engibot.questionnaire import (
+    apply_to_profile,
+    handle as quiz_handle,
+    render as quiz_render,
+    set_location_text,
+    start_state,
+)
 
 
 
@@ -151,7 +162,8 @@ async def help_command(
         "/modo - Elegir prácticas, trabajo o ambos\n"
         "/buscar - Lanzar una búsqueda ahora\n"
         "/reset - Reiniciar el bot\n"
-        "/perfil - Ver mi perfil\n\n"
+        "/perfil - Ver mi perfil\n"
+        "/cuestionario - Ajustar tipo de oferta, áreas y ciudad\n\n"
         "Actualmente EngiBot está en desarrollo."
     )
 
@@ -182,7 +194,7 @@ async def status(
         "Telegram: Conectado ✅\n"
         "Base de datos: Conectada ✅\n"
         "Fuentes de empleo: Greenhouse, Lever\n"
-        "Búsqueda autónoma: Activa ✅ (cada {SEARCH_INTERVAL_HOURS} h)\n\n"
+        f"Búsqueda autónoma: Activa ✅ (cada {SEARCH_INTERVAL_HOURS} h)\n\n"
         f"Ofertas almacenadas: {stats['offers']} ({sources})\n"
         f"Búsquedas realizadas: {stats['runs']} "
         f"(errores: {stats['errors']})\n\n"
@@ -362,7 +374,7 @@ async def run_search(
                 db.mark_sent(user_id, offer.unique_id)
                 sent += 1
 
-            remaining = count_pending(db, TELEGRAM_ALLOWED_USER_IDS, preferences, keywords, MINIMUM_SCORE)
+        remaining = count_pending(db, TELEGRAM_ALLOWED_USER_IDS, preferences, keywords, MINIMUM_SCORE)
 
         logger.info(
             "Ciclo completado | Nuevas: %s | Enviadas: %d | Pendientes: %d",
@@ -674,7 +686,129 @@ async def cv_handler(
     await message.reply_text(
         profile.summary() + extra
         + "\n\n💾 Perfil guardado: lo usaré para tus búsquedas. "
-        "Consúltalo con /perfil."
+        "Consúltalo con /perfil o ajústalo con /cuestionario."
+    )
+
+# ==================================================
+# CUESTIONARIO (/cuestionario)
+# ==================================================
+
+def quiz_keyboard(rows) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=data)
+         for label, data in row]
+        for row in rows
+    ])
+
+
+async def quiz_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Inicia el cuestionario, precargado con el perfil si existe."""
+
+    if not await check_access(update):
+        return
+
+    data = context.application.bot_data["db"].get_profile(
+        update.effective_user.id
+    )
+    profile = (
+        ProfessionalProfile.from_dict(data) if data
+        else ProfessionalProfile()
+    )
+
+    state = start_state(profile)
+    context.user_data["quiz"] = state
+
+    text, rows = quiz_render(state, load_catalog())
+
+    await update.effective_message.reply_text(
+        text, reply_markup=quiz_keyboard(rows)
+    )
+
+
+async def quiz_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Procesa los botones del cuestionario."""
+
+    query = update.callback_query
+
+    if not is_authorized(update):
+        await query.answer()
+        return
+
+    state = context.user_data.get("quiz")
+
+    if state is None:
+        await query.answer("Cuestionario caducado. Usa /cuestionario.")
+        await query.edit_message_reply_markup(reply_markup=None)
+        return
+
+    catalog = load_catalog()
+    state, action = quiz_handle(state, query.data, catalog)
+
+    if action == "cancel":
+        context.user_data.pop("quiz", None)
+        await query.answer()
+        await query.edit_message_text("Cuestionario cancelado.")
+        return
+
+    if action == "save":
+        db = context.application.bot_data["db"]
+        user_id = update.effective_user.id
+        data = db.get_profile(user_id)
+        profile = (
+            ProfessionalProfile.from_dict(data) if data
+            else ProfessionalProfile()
+        )
+        db.save_profile(user_id, apply_to_profile(profile, state).to_dict())
+        context.user_data.pop("quiz", None)
+        await query.answer("Guardado")
+        await query.edit_message_text(
+            "💾 Preferencias guardadas. Úsalas con /buscar.\n\n"
+            + profile.summary()
+        )
+        return
+
+    context.user_data["quiz"] = state
+    text, rows = quiz_render(state, catalog)
+
+    await query.answer()
+    await query.edit_message_text(
+        text, reply_markup=quiz_keyboard(rows)
+    )
+
+
+async def quiz_text_handler(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Recibe la ciudad escrita, solo si el cuestionario la está pidiendo."""
+
+    state = context.user_data.get("quiz")
+
+    if not state or not state.get("awaiting_text"):
+        return
+
+    if not await check_access(update):
+        return
+
+    new_state = set_location_text(state, update.effective_message.text or "")
+
+    if new_state is None:
+        await update.effective_message.reply_text(
+            "⚠️ Escribe solo el nombre de la ciudad (máx. 60 letras)."
+        )
+        return
+
+    context.user_data["quiz"] = new_state
+    text, rows = quiz_render(new_state, load_catalog())
+
+    await update.effective_message.reply_text(
+        text, reply_markup=quiz_keyboard(rows)
     )
 
 # ==================================================
@@ -729,6 +863,7 @@ async def post_init(application: Application):
         BotCommand("buscar", "Buscar ahora"),
         BotCommand("reset", "Reiniciar el bot"),
         BotCommand("perfil", "Ver mi perfil"),
+        BotCommand("cuestionario", "Ajustar mis preferencias"),
     ]
 
     await application.bot.set_my_commands(commands)
@@ -840,7 +975,22 @@ def create_application() -> Application:
     )
 
     application.add_handler(
+        CommandHandler("cuestionario", quiz_command)
+    )
+
+    application.add_handler(
+        CallbackQueryHandler(
+            quiz_callback,
+            pattern=r"^q:[a-z]{1,2}(:[a-z0-9]{1,4})?$",
+        )
+    )
+
+    application.add_handler(
         CommandHandler("perfil", profile_command)
+    )
+
+    application.add_handler(
+        MessageHandler(filters.TEXT & ~filters.COMMAND, quiz_text_handler)
     )
 
     application.add_handler(
