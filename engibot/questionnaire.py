@@ -31,6 +31,7 @@ def start_state(profile: ProfessionalProfile) -> dict:
         "seeking": list(profile.seeking),
         "areas": list(profile.focus_areas or profile.areas),
         "location": city,
+        "strict": profile.strict_location,
         "awaiting_text": False,
     }
 
@@ -99,6 +100,13 @@ def render(state: dict, catalog: dict) -> tuple[str, list[list[tuple[str, str]]]
             for i, city in enumerate(options)
         ]
         rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+        rows.append([(
+            ("🔒 Ciudad obligatoria: sí" if state["strict"]
+             else "🔓 Ciudad obligatoria: no"),
+            f"{PREFIX}:st",
+        )])
+
         rows.append([
             ("✏ Escribir otra", f"{PREFIX}:lt"),
             ("Sin preferencia", f"{PREFIX}:l:none"),
@@ -106,7 +114,12 @@ def render(state: dict, catalog: dict) -> tuple[str, list[list[tuple[str, str]]]
         rows.append([nav_back, nav_next])
         rows.append([cancel])
 
-        text = "¿En qué ciudad quieres buscar?"
+        text = (
+            "¿En qué ciudad quieres buscar?\n\n"
+            "Con \"ciudad obligatoria\" solo verás ofertas de esa ciudad "
+            "(o remotas); si no, las de otras ciudades puntúan menos pero "
+            "no se ocultan."
+        )
 
         if state["awaiting_text"]:
             text = "✏ Escríbeme la ciudad (solo el nombre, ej.: Sevilla)."
@@ -123,7 +136,9 @@ def render(state: dict, catalog: dict) -> tuple[str, list[list[tuple[str, str]]]
         header + "Esto es lo que usaré:\n\n"
         f"• Busco: {goal}\n"
         f"• Áreas: {', '.join(state['areas']) or 'sin indicar'}\n"
-        f"• Ciudad: {state['location'] or 'sin preferencia'}\n\n"
+        f"• Ciudad: {state['location'] or 'sin preferencia'}"
+        f"{' (obligatoria)' if state['strict'] and state['location'] else ''}"
+        "\n\n"
         "¿Lo guardo?"
     )
 
@@ -187,6 +202,10 @@ def handle(state: dict, data: str, catalog: dict) -> tuple[dict, str]:
             state["location"] = options[int(arg)]
             state["step"] = "confirm"
 
+    elif action == "st":
+        state["strict"] = not state["strict"]
+
+    
     elif action == "lt":
         state["awaiting_text"] = True
 
@@ -216,6 +235,7 @@ def apply_to_profile(
         a for a in profile.areas if a not in state["areas"]
     ]
     profile.location_hint = state["location"]
+    profile.strict_location = bool(state["strict"] and state["location"])
 
     for key, value in (
         ("seeking", profile.seeking),

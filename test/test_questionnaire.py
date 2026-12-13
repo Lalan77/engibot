@@ -124,3 +124,23 @@ def test_render_marks_selected_options():
     state = start_state(ProfessionalProfile(seeking=["job"]))
     _, rows = render(state, CATALOG)
     assert any(label.startswith("✅ Empleo") for r in rows for label, _ in r)
+
+def test_strict_location_toggle_and_apply():
+    profile = ProfessionalProfile(location_hint="Madrid, España")
+    state = start_state(profile)
+    assert state["strict"] is False
+    state, _ = press(state, "q:n", "q:n", "q:st")
+    assert state["strict"] is True
+    assert state["step"] == "location"
+    state, _ = press(state, "q:n")
+    text, _ = render(state, CATALOG)
+    assert "(obligatoria)" in text
+    profile = apply_to_profile(profile, state)
+    assert profile.strict_location is True
+
+
+def test_strict_is_dropped_without_a_city():
+    profile = ProfessionalProfile()
+    state = start_state(profile)
+    state, _ = press(state, "q:n", "q:n", "q:st", "q:l:none")
+    assert apply_to_profile(profile, state).strict_location is False

@@ -30,6 +30,13 @@ TECH_POINTS_DESCRIPTION = 3
 # para evitar falsos positivos ("can", "pic", "arm", "c"...).
 CASE_SENSITIVE_MAX_LENGTH = 3
 
+LOCATION_MISMATCH = "Ubicación fuera de tus preferencias"
+
+# Tecnologías que la oferta pide y no figuran en tu perfil: restan poco
+# (son una señal, no un veto) y con tope.
+MISSING_TECH_PENALTY_EACH = 2
+MISSING_TECH_PENALTY_MAX = 6
+
 # Puerta de relevancia temática: ubicación, tipo y nivel no pueden
 # compensar que la oferta no tenga relación con tus áreas/tecnologías.
 MIN_TOPIC_POINTS = 15
@@ -47,11 +54,32 @@ class ScoreResult:
     score: float = 0.0
     reasons: list[str] = field(default_factory=list)
     excluded: bool = False
+    confidence: float = 1.0
+    missing_data: list[str] = field(default_factory=list)
+
+    def confidence_label(self) -> str:
+        """Fiabilidad de los datos de la oferta, en palabras."""
+
+        if self.confidence >= 0.75:
+            return "alta"
+
+        if self.confidence >= 0.5:
+            return "media"
+
+        return "baja"
 
     def explanation(self) -> str:
         """Devuelve la explicación en texto."""
 
-        return "\n".join(f"• {reason}" for reason in self.reasons)
+        lines = [f"• {reason}" for reason in self.reasons]
+
+        if self.missing_data:
+            lines.append(
+                f"• Fiabilidad de los datos: {self.confidence_label()} "
+                f"(no indica: {', '.join(self.missing_data)})"
+            )
+
+        return "\n".join(lines)
 
 
 # ==================================================
@@ -92,6 +120,31 @@ def matching_terms(text: str, terms: list[str]) -> list[str]:
 
     return [term for term in terms if contains_term(text, term)]
 
+# ==================================================
+# FIABILIDAD DE LOS DATOS
+# ==================================================
+
+MIN_USEFUL_DESCRIPTION = 200
+
+
+def data_confidence(offer: JobOffer) -> tuple[float, list[str]]:
+    """Mide cuánta información trae la oferta (no afecta a la nota).
+
+    Una nota alta con pocos datos es menos de fiar que con muchos.
+    """
+
+    checks = {
+        "descripción": len(offer.description.strip()) >= MIN_USEFUL_DESCRIPTION,
+        "ubicación": bool(offer.location.strip()),
+        "tipo de empleo": offer.job_type != JobType.UNKNOWN,
+        "modalidad": offer.work_mode != WorkMode.UNKNOWN,
+    }
+
+    missing = [name for name, present in checks.items() if not present]
+
+    return 1 - len(missing) / len(checks), missing
+
+
 
 # ==================================================
 # PUNTUACIÓN
@@ -105,6 +158,8 @@ def score_offer(
     """Calcula la compatibilidad (0-100) de una oferta."""
 
     result = ScoreResult()
+
+    result.confidence, result.missing_data = data_confidence(offer)
 
     title = offer.title
     full_text = f"{offer.title}\n{offer.description}"
@@ -174,6 +229,28 @@ def score_offer(
             f"Tecnologías coincidentes: {', '.join(technologies)}"
         )
 
+    # --- Tecnologías pedidas que no figuran en tu perfil --
+    known = keywords.get("catalog_technologies", [])
+
+    if tech_terms and known:
+        asked = matching_terms(searchable, known)
+        missing = [
+            t for t in asked
+            if t.lower() not in (m.lower() for m in tech_terms)
+        ]
+
+        if missing:
+            penalty = min(
+                MISSING_TECH_PENALTY_EACH * len(missing),
+                MISSING_TECH_PENALTY_MAX,
+            )
+            total -= penalty
+            result.reasons.append(
+                "Piden tecnologías que no figuran en tu CV: "
+                + ", ".join(missing[:5])
+            )
+
+
     # --- Tipo de empleo ------------------------------
     preferred_types = preferences.get("preferred_job_types", [])
 
@@ -204,6 +281,19 @@ def score_offer(
     if location_reason:
         result.reasons.append(location_reason)
 
+    
+    # --- Filtro obligatorio de ubicación (modo estricto) --
+    if (
+        "location" in preferences.get("strict", [])
+        and location_reason.startswith(LOCATION_MISMATCH)
+    ):
+        result.excluded = True
+        result.score = 0.0
+        result.reasons.append(
+            "Descartada: la ciudad es obligatoria y esta oferta no encaja."
+        )
+        return result
+
     # --- Puerta de relevancia temática ---------------
     if topic_points < MIN_TOPIC_POINTS:
         total = min(total, MAX_SCORE_WITHOUT_TOPIC)
@@ -211,7 +301,7 @@ def score_offer(
             "Poca relación temática con tu perfil."
         )
 
-    result.score = round(min(total, 100.0), 1)
+    result.score = round(max(min(total, 100.0), 0.0), 1)
 
     if not result.reasons:
         result.reasons.append("Sin coincidencias con tu perfil.")
@@ -243,7 +333,7 @@ def score_location(
             if normalize(place) in location:
                 return WEIGHT_LOCATION, f"Ubicación deseada: {place}"
 
-        return 0.0, f"Ubicación fuera de tus preferencias: {offer.location}"
+            return 0.0, f"{LOCATION_MISMATCH}: {offer.location}"
 
     return WEIGHT_LOCATION * 0.4, "Ubicación no indicada"
 

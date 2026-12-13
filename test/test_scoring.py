@@ -190,3 +190,112 @@ def test_secondary_area_in_title_is_worth_less_than_focus_area():
         make_offer(title="Firmware Engineer"), PREFERENCES, keywords
     )
     assert focus.score - secondary.score == 15.0
+
+# --- Filtro obligatorio, tecnologías que faltan y fiabilidad ---
+
+STRICT = dict(PREFERENCES, strict=["location"])
+
+
+def test_strict_location_excludes_offers_from_other_cities():
+    offer = make_offer(
+        title="Firmware Intern", job_type=JobType.INTERNSHIP,
+        work_mode=WorkMode.HYBRID, location="Zurich",
+    )
+    assert score_offer(offer, PREFERENCES, KEYWORDS).excluded is False
+    result = score_offer(offer, STRICT, KEYWORDS)
+    assert result.excluded is True
+    assert result.score == 0.0
+    assert "ciudad es obligatoria" in result.explanation()
+
+
+def test_strict_location_keeps_remote_matching_and_unknown_offers():
+    base = dict(title="Firmware Intern", job_type=JobType.INTERNSHIP)
+    remote = make_offer(work_mode=WorkMode.REMOTE, location="Zurich", **base)
+    madrid = make_offer(work_mode=WorkMode.HYBRID, location="Madrid", **base)
+    unknown = make_offer(work_mode=WorkMode.UNKNOWN, location="", **base)
+
+    for offer in (remote, madrid, unknown):
+        assert score_offer(offer, STRICT, KEYWORDS).excluded is False
+
+
+def test_strict_does_not_exclude_for_other_zero_location_reasons():
+    offer = make_offer(
+        title="Firmware Intern", work_mode=WorkMode.ON_SITE,
+        location="Madrid",
+    )
+    result = score_offer(offer, STRICT, KEYWORDS)
+    assert result.excluded is False
+    assert "Modalidad no deseada" in result.explanation()
+
+
+def test_missing_technologies_are_listed_and_subtract_a_little():
+    keywords = dict(KEYWORDS, catalog_technologies=[
+        "C", "C++", "Python", "FreeRTOS", "CAN", "Rust", "Zephyr",
+    ])
+    offer = make_offer(
+        title="Firmware Intern",
+        description="Buscamos experiencia con Rust y Zephyr y también C.",
+        work_mode=WorkMode.REMOTE,
+    )
+    plain = score_offer(offer, PREFERENCES, KEYWORDS)
+    result = score_offer(offer, PREFERENCES, keywords)
+    assert "Rust" in result.explanation()
+    assert "Zephyr" in result.explanation()
+    assert plain.score - result.score == 4.0
+
+
+def test_missing_technologies_penalty_is_capped():
+    keywords = dict(KEYWORDS, catalog_technologies=[
+        "C", "Rust", "Zephyr", "Go", "Ada", "Lua",
+    ])
+    offer = make_offer(
+        title="Firmware Intern",
+        description="Rust, Zephyr, Go, Ada y Lua.",
+        work_mode=WorkMode.REMOTE,
+    )
+    plain = score_offer(offer, PREFERENCES, KEYWORDS)
+    result = score_offer(offer, PREFERENCES, keywords)
+    assert plain.score - result.score == 6.0
+
+
+def test_no_penalty_when_the_profile_has_no_technologies():
+    keywords = dict(KEYWORDS, preferred_technologies=[],
+                    catalog_technologies=["Rust"])
+    offer = make_offer(title="Firmware Intern", description="Rust")
+    assert "Piden tecnologías" not in score_offer(
+        offer, PREFERENCES, keywords
+    ).explanation()
+
+
+def test_confidence_reflects_missing_offer_data():
+    from engibot.scoring import data_confidence
+
+    poor = make_offer()
+    confidence, missing = data_confidence(poor)
+    assert confidence == 0.0
+    assert set(missing) == {
+        "descripción", "ubicación", "tipo de empleo", "modalidad"
+    }
+
+    rich = make_offer(
+        description="x" * 250, location="Madrid",
+        job_type=JobType.INTERNSHIP, work_mode=WorkMode.HYBRID,
+    )
+    assert data_confidence(rich) == (1.0, [])
+    assert "Fiabilidad" not in score_offer(
+        rich, PREFERENCES, KEYWORDS
+    ).explanation()
+    assert "Fiabilidad de los datos: baja" in score_offer(
+        poor, PREFERENCES, KEYWORDS
+    ).explanation()
+
+
+def test_confidence_does_not_change_the_score():
+    base = dict(title="Firmware Intern", job_type=JobType.INTERNSHIP,
+                work_mode=WorkMode.REMOTE, location="Madrid")
+    short = score_offer(make_offer(**base), PREFERENCES, KEYWORDS)
+    long = score_offer(
+        make_offer(description="x" * 300, **base), PREFERENCES, KEYWORDS
+    )
+    assert short.score == long.score
+    assert short.confidence < long.confidence

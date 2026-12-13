@@ -89,6 +89,7 @@ class ProfessionalProfile:
     projects: list[dict] = field(default_factory=list)
     certifications: list[str] = field(default_factory=list)
     location_hint: str = ""
+    strict_location: bool = False
     provenance: dict[str, str] = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -554,6 +555,7 @@ def profile_to_keywords(
         "preferred_areas": expand_areas(profile.areas, catalog),
         "focus_areas": expand_areas(profile.focus_areas, catalog),
         "preferred_technologies": list(profile.technologies),
+        "catalog_technologies": list(catalog["technologies"]),
         "preferred_keywords": level_keywords,
         "excluded_keywords": excluded,
     }
@@ -586,5 +588,8 @@ def profile_to_preferences(
 
     if city:
         preferences["locations"] = [city]
+
+        if profile.strict_location:
+            preferences["strict"] = ["location"]
 
     return preferences

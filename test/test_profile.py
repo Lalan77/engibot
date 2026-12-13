@@ -282,3 +282,18 @@ def test_non_engineering_titles_are_always_excluded():
     )
     assert "sales" in experienced["excluded_keywords"]
     assert "senior" not in experienced["excluded_keywords"]
+
+def test_profile_keywords_include_the_technology_catalog():
+    keywords = profile_to_keywords(sample_profile())
+    assert "Python" in keywords["catalog_technologies"]
+
+
+def test_strict_location_goes_to_preferences_only_with_a_city():
+    from engibot.profile import profile_to_preferences
+
+    profile = sample_profile()
+    assert "strict" not in profile_to_preferences(profile, {})
+    profile.strict_location = True
+    assert profile_to_preferences(profile, {})["strict"] == ["location"]
+    profile.location_hint = ""
+    assert "strict" not in profile_to_preferences(profile, {})
