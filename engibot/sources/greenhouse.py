@@ -5,8 +5,6 @@ import html
 
 from html.parser import HTMLParser
 
-import httpx
-
 from engibot.models import (
     JobOffer,
     JobType,
@@ -214,37 +212,11 @@ class GreenhouseSource(JobSource):
             self.company
         )
 
-        try:
-
-            async with httpx.AsyncClient(
-                timeout=20.0
-            ) as client:
-
-                response = await client.get(
-                    url,
-                    params={
-                        "content": "true"
-                    }
-                )
-
-                response.raise_for_status()
-
-                data = response.json()
-
-        except httpx.HTTPStatusError as error:
-
-            raise SourceError(
-                f"Greenhouse: {self.company}. "
-                f"Error HTTP {error.response.status_code}."
-            ) from error
-
-        except (httpx.HTTPError, ValueError) as error:
-
-            raise SourceError(
-                f"Error consultando Greenhouse: "
-                f"{self.company}. "
-                f"{type(error).__name__}"
-            ) from error
+        data = await self.download(
+            url,
+            {"content": "true"},
+            f"Greenhouse: {self.company}",
+        )
 
         if (
             not isinstance(data, dict)

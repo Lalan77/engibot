@@ -278,3 +278,111 @@ def test_user_mode_from_profile_filters_jobs_but_explicit_mode_wins(db):
                         [1], 30, 10)
     )
     assert {o.source_id for o in batches[1]} == {"1", "2"}
+
+# --- Motor de búsqueda: paralelismo, cortacircuitos y duplicados ---
+
+def test_source_error_stops_the_remaining_queries_of_that_source(db):
+    class CountingSource(FakeSource):
+        calls = 0
+
+        async def search(self, keywords, location="", limit=20):
+            CountingSource.calls += 1
+            raise SourceError("caída")
+
+    CountingSource.calls = 0
+    offers = asyncio.run(
+        collect_offers(db, [CountingSource()], ["a", "b", "c"], 10)
+    )
+    assert offers == []
+    assert CountingSource.calls == 1
+
+
+def test_other_errors_do_not_stop_the_remaining_queries(db):
+    class FlakySource(FakeSource):
+        calls = 0
+
+        async def search(self, keywords, location="", limit=20):
+            FlakySource.calls += 1
+            raise ValueError("palabra clave rara")
+
+    FlakySource.calls = 0
+    asyncio.run(collect_offers(db, [FlakySource()], ["a", "b"], 10))
+    assert FlakySource.calls == 2
+
+
+def test_failing_source_rests_after_repeated_failures(db):
+    from engibot.search import BREAKER_FAILURES, source_is_resting
+
+    label = "fake:Fake Co"
+    assert source_is_resting(db, label) is False
+
+    for _ in range(BREAKER_FAILURES):
+        run_id = db.start_run(label, "q")
+        db.finish_run(run_id, 0, 0, "SourceError")
+
+    assert source_is_resting(db, label) is True
+
+    class CountingSource(FakeSource):
+        calls = 0
+
+        async def search(self, keywords, location="", limit=20):
+            CountingSource.calls += 1
+            return []
+
+    asyncio.run(collect_offers(db, [CountingSource()], ["q"], 10))
+    assert CountingSource.calls == 0
+
+
+def test_a_success_in_the_last_runs_keeps_the_source_active(db):
+    from engibot.search import source_is_resting
+
+    label = "fake:Fake Co"
+
+    for error in ("SourceError", None, "SourceError"):
+        run_id = db.start_run(label, "q")
+        db.finish_run(run_id, 0, 0, error)
+
+    assert source_is_resting(db, label) is False
+
+
+def test_same_offer_from_two_sources_is_kept_once(db):
+    a = make_offer("1", "Firmware Intern", location="Madrid")
+    b = JobOffer(
+        source="other", source_id="99", title="  FIRMWARE intern ",
+        company="Acme", url="https://other.test/99", location="madrid",
+    )
+
+    offers = asyncio.run(collect_offers(
+        db, [FakeSource([a]), FakeSource([b])], ["q"], 10
+    ))
+    assert len(offers) == 1
+
+
+def test_identical_postings_inside_one_source_are_kept(db):
+    first = make_offer("1", "Firmware Intern")
+    second = make_offer("2", "Firmware Intern")
+    offers = asyncio.run(
+        collect_offers(db, [FakeSource([first, second])], ["q"], 10)
+    )
+    assert len(offers) == 2
+
+
+def test_sources_run_concurrently_but_limited(db):
+    import time
+
+    state = {"active": 0, "peak": 0}
+
+    class SlowSource(FakeSource):
+        async def search(self, keywords, location="", limit=20):
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            await asyncio.sleep(0.05)
+            state["active"] -= 1
+            return []
+
+    sources = [SlowSource() for _ in range(8)]
+    start = time.monotonic()
+    asyncio.run(collect_offers(db, sources, ["q"], 10))
+    elapsed = time.monotonic() - start
+    assert 1 < state["peak"] <= 3
+    assert elapsed < 8 * 0.05

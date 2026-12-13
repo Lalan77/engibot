@@ -1,11 +1,13 @@
 import logging
+import asyncio
+from datetime import datetime, timedelta, timezone
 
 from engibot.config import RESOURCE_DIR
 from engibot.database import Database
 from engibot.models import JobOffer
 from engibot.preferences import PreferencesError, load_json
-from engibot.scoring import matches_mode, score_offer
-from engibot.sources.base import JobSource
+from engibot.scoring import matches_mode, normalize, score_offer
+from engibot.sources.base import JobSource, SourceError
 from engibot.sources.greenhouse import GreenhouseSource
 from engibot.sources.lever import LeverSource
 from engibot.profile import ProfessionalProfile, profile_to_keywords, profile_to_preferences
@@ -61,45 +63,128 @@ def build_sources(companies: dict) -> list[JobSource]:
 # CICLO DE BÚSQUEDA
 # ==================================================
 
+# Cuántas fuentes se consultan a la vez (educado con los servidores).
+MAX_CONCURRENT_SOURCES = 3
+
+# Cortacircuitos: si una fuente falla N veces seguidas, se deja descansar.
+BREAKER_FAILURES = 3
+BREAKER_COOLDOWN_MINUTES = 30
+
+
+def offer_fingerprint(offer: JobOffer) -> tuple[str, str, str]:
+    """Clave para detectar la misma oferta publicada en fuentes distintas."""
+
+    return (
+        normalize(offer.company),
+        normalize(offer.title),
+        normalize(offer.location),
+    )
+
+
+def source_is_resting(db: Database, label: str) -> bool:
+    """True si la fuente falló varias veces seguidas hace poco."""
+
+    runs = db.recent_runs(label, BREAKER_FAILURES)
+
+    if len(runs) < BREAKER_FAILURES or not all(r["error"] for r in runs):
+        return False
+
+    last = datetime.fromisoformat(runs[0]["started_at"])
+
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+
+    return datetime.now(timezone.utc) - last < timedelta(
+        minutes=BREAKER_COOLDOWN_MINUTES
+    )
+
+
+async def collect_from_source(
+    db: Database,
+    source: JobSource,
+    queries: list[str],
+    limit: int,
+) -> list[JobOffer]:
+    """Consulta una fuente con todas las búsquedas.
+
+    La descarga se reutiliza entre búsquedas (caché de la fuente). Si la
+    fuente falla, no se insiste con el resto de búsquedas: el fallo es de
+    la descarga, no de la palabra clave.
+    """
+
+    label = f"{source.name}:{getattr(source, 'company', '')}"
+
+    if source_is_resting(db, label):
+        logger.warning("Fuente en descanso por fallos seguidos: %s", label)
+        return []
+
+    found: list[JobOffer] = []
+
+    for query in queries:
+
+        run_id = db.start_run(label, query)
+
+        try:
+            offers = await source.search(query, "", limit)
+
+        except Exception as error:
+
+            logger.warning(
+                "Fallo en %s (%s): %s",
+                label, query, type(error).__name__,
+            )
+            db.finish_run(run_id, 0, 0, type(error).__name__)
+
+            if isinstance(error, SourceError):
+                break
+
+            continue
+
+        db.finish_run(run_id, len(offers), 0)
+        found.extend(offers)
+
+    return found
+
+
 async def collect_offers(
     db: Database,
     sources: list[JobSource],
     queries: list[str],
     limit: int,
 ) -> list[JobOffer]:
-    """Consulta todas las fuentes y elimina duplicados."""
+    """Consulta las fuentes en paralelo (limitado) y quita duplicados.
+
+    Duplicados: mismo identificador, o misma empresa + título + ciudad
+    publicada por una fuente distinta (dentro de una misma fuente puede
+    haber puestos idénticos legítimos).
+    """
+
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SOURCES)
+
+    async def guarded(source: JobSource) -> list[JobOffer]:
+
+        async with semaphore:
+            return await collect_from_source(db, source, queries, limit)
+
+    results = await asyncio.gather(*(guarded(s) for s in sources))
 
     collected: dict[str, JobOffer] = {}
+    fingerprints: dict[tuple[str, str, str], str] = {}
 
-    for source in sources:
+    for offers in results:
 
-        label = f"{source.name}:{getattr(source, 'company', '')}"
+        for offer in offers:
 
-        for query in queries:
+            fingerprint = offer_fingerprint(offer)
 
-            run_id = db.start_run(label, query)
-
-            try:
-                offers = await source.search(query, "", limit)
-
-            except Exception as error:
-
-                logger.warning(
-                    "Fallo en %s (%s): %s",
-                    label, query, type(error).__name__,
-                )
-                db.finish_run(run_id, 0, 0, type(error).__name__)
+            if offer.unique_id in collected:
                 continue
 
-            new_here = 0
+            if fingerprints.get(fingerprint, offer.source) != offer.source:
+                continue
 
-            for offer in offers:
-
-                if offer.unique_id not in collected:
-                    collected[offer.unique_id] = offer
-                    new_here += 1
-
-            db.finish_run(run_id, len(offers), new_here)
+            collected[offer.unique_id] = offer
+            fingerprints.setdefault(fingerprint, offer.source)
 
     return list(collected.values())
 

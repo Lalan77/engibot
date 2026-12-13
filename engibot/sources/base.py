@@ -1,5 +1,6 @@
 
 from abc import ABC, abstractmethod
+import time
 
 from engibot.models import JobOffer
 
@@ -18,8 +19,34 @@ class SourceError(Exception):
 # INTERFAZ COMÚN DE LAS FUENTES
 # ==================================================
 
+# Una descarga se reutiliza este tiempo: varias consultas a la misma
+# empresa en un ciclo hacen una sola petición.
+CACHE_SECONDS = 300
+
 class JobSource(ABC):
     """Clase base para todos los conectores de empleo."""
+
+    async def download(
+        self,
+        url: str,
+        params: dict | None,
+        label: str,
+    ):
+        """Descarga un JSON (con reintentos) y lo guarda en caché."""
+
+        from engibot.sources.http import fetch_json
+
+        cache = self.__dict__.setdefault("_cache", {})
+        key = (url, tuple(sorted((params or {}).items())))
+        hit = cache.get(key)
+
+        if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+
+        data = await fetch_json(url, params, label)
+        cache[key] = (time.monotonic(), data)
+
+        return data
 
     @property
     @abstractmethod

@@ -492,6 +492,18 @@ class Database:
         self._conn.commit()
 
 
+    def recent_runs(self, source: str, limit: int) -> list[dict]:
+        """Últimas búsquedas de una fuente (más reciente primero)."""
+
+        rows = self._conn.execute(
+            "SELECT started_at, error FROM search_runs "
+            "WHERE source = ? ORDER BY id DESC LIMIT ?",
+            (source, limit),
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+
+
     def stats(self) -> dict:
         """Devuelve estadísticas globales sencillas."""
 

@@ -2,8 +2,6 @@
 import logging
 import re
 
-import httpx
-
 from engibot.models import (
     JobOffer,
     JobType,
@@ -353,38 +351,11 @@ class LeverSource(JobSource):
             self.region
         )
 
-        try:
-
-            async with httpx.AsyncClient(
-                timeout=20.0
-            ) as client:
-
-                response = await client.get(
-                    self.api_url,
-                    params={
-                        "mode": "json"
-                    }
-                )
-
-                response.raise_for_status()
-
-                data = response.json()
-
-        except httpx.HTTPStatusError as error:
-
-            raise SourceError(
-                f"Lever: {self.company}. "
-                f"Error HTTP "
-                f"{error.response.status_code}."
-            ) from error
-
-        except (httpx.HTTPError, ValueError) as error:
-
-            raise SourceError(
-                f"Error consultando Lever: "
-                f"{self.company}. "
-                f"{type(error).__name__}"
-            ) from error
+        data = await self.download(
+            self.api_url,
+            {"mode": "json"},
+            f"Lever: {self.company}",
+        )
 
         if not isinstance(data, list):
 
